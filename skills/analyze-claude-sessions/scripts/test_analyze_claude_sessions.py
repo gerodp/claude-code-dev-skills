@@ -65,6 +65,27 @@ def _session_records(*, cwd="/home/u/proj", branch="main", ts_start=None,
     return recs
 
 
+def _subagent_records(parent_id, *, cwd="/home/u/proj", ts="2026-06-30T08:30:00Z",
+                      model="claude-haiku-4-5-20251001", in_tok=50, out_tok=20,
+                      tool_names=()):
+    """Records for a subagent (`agent-*.jsonl`) transcript: sidechain turns whose
+    `sessionId` points at the parent session that spawned them."""
+    content = [{"type": "text", "text": "sub working"}]
+    for name in tool_names:
+        content.append({"type": "tool_use", "name": name, "input": {}})
+    return [
+        {"type": "user", "isSidechain": True, "sessionId": parent_id, "cwd": cwd,
+         "timestamp": ts, "message": {"role": "user", "content": "go"}},
+        {"type": "assistant", "isSidechain": True, "sessionId": parent_id,
+         "cwd": cwd, "timestamp": ts,
+         "message": {"role": "assistant", "id": "submsg", "model": model,
+                     "content": content,
+                     "usage": {"input_tokens": in_tok, "output_tokens": out_tok,
+                               "cache_read_input_tokens": 0,
+                               "cache_creation_input_tokens": 0}}},
+    ]
+
+
 class TestWindows(unittest.TestCase):
     def test_this_week_monday_start(self):
         s, e = cs.compute_range(date(2026, 7, 1), period="this-week")
@@ -259,6 +280,130 @@ class TestGather(unittest.TestCase):
         self.assertEqual(rows[0]["project"], "/home/u/a")
 
 
+class TestStreamingDedup(unittest.TestCase):
+    """Claude Code re-emits each streamed assistant response across several JSONL
+    lines with the identical final `usage`; usage must be counted once per
+    `message.id`, else tokens/cost roughly double."""
+
+    @staticmethod
+    def _asst(mid, *, out, cwd="/p"):
+        return {"type": "assistant", "cwd": cwd,
+                "timestamp": "2026-06-30T08:00:00Z",
+                "message": {"role": "assistant", "id": mid,
+                            "model": "claude-opus-4-8", "content": [],
+                            "usage": {"input_tokens": 100, "output_tokens": out,
+                                      "cache_read_input_tokens": 10,
+                                      "cache_creation_input_tokens": 0}}}
+
+    def test_duplicate_message_ids_counted_once(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "sid.jsonl")
+            _write_jsonl(path, [self._asst("m1", out=50)] * 3)  # same id 3x
+            s = cs.parse_session(path)
+        self.assertEqual(s["assistant_turns"], 1)
+        self.assertEqual(s["tokens"]["input"], 100)     # not 300
+        self.assertEqual(s["tokens"]["output"], 50)
+        self.assertEqual(s["tokens"]["cache_read"], 10)
+
+    def test_distinct_message_ids_accumulate(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "sid.jsonl")
+            _write_jsonl(path, [self._asst("a", out=10), self._asst("b", out=20)])
+            s = cs.parse_session(path)
+        self.assertEqual(s["assistant_turns"], 2)
+        self.assertEqual(s["tokens"]["output"], 30)
+        self.assertEqual(s["tokens"]["input"], 200)
+
+    def test_records_without_id_are_not_deduped(self):
+        # No message.id → can't dedupe; each record counts (older transcripts).
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "sid.jsonl")
+            rec = {"type": "assistant", "cwd": "/p",
+                   "timestamp": "2026-06-30T08:00:00Z",
+                   "message": {"role": "assistant", "model": "claude-opus-4-8",
+                               "content": [],
+                               "usage": {"input_tokens": 100, "output_tokens": 0,
+                                         "cache_read_input_tokens": 0,
+                                         "cache_creation_input_tokens": 0}}}
+            _write_jsonl(path, [rec, rec])
+            s = cs.parse_session(path)
+        self.assertEqual(s["assistant_turns"], 2)
+        self.assertEqual(s["tokens"]["input"], 200)
+
+
+class TestSubagents(unittest.TestCase):
+    def test_agent_file_flagged_and_links_parent(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "agent-abc123.jsonl")
+            _write_jsonl(path, _subagent_records("parent-sid"))
+            s = cs.parse_session(path)
+        self.assertTrue(s["is_subagent"])
+        self.assertEqual(s["parent_session_id"], "parent-sid")
+        self.assertEqual(s["prompts"], 0)               # sidechain turns aren't prompts
+
+    def test_agent_name_records_are_not_subagents(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "sid.jsonl")
+            recs = [{"type": "agent-name", "agentName": "relabel-a", "sessionId": "sid"},
+                    {"type": "agent-name", "agentName": "relabel-b", "sessionId": "sid"}]
+            recs += _session_records(ts_start="2026-06-30T08:00:00Z",
+                                     ts_end="2026-06-30T09:00:00Z")
+            _write_jsonl(path, recs)
+            s = cs.parse_session(path)
+        self.assertFalse(s["is_subagent"])
+        self.assertEqual(s["subagents"], 0)             # relabels, not subagents
+
+    def _store(self, root):
+        p = os.path.join(root, "-home-u-proj")
+        os.makedirs(p)
+        _write_jsonl(os.path.join(p, "parent-sid.jsonl"), _session_records(
+            cwd="/home/u/proj", ts_start="2026-06-30T08:00:00Z",
+            ts_end="2026-06-30T09:00:00Z", prompt="parent",
+            in_tok=100, out_tok=100))
+        _write_jsonl(os.path.join(p, "agent-aaa.jsonl"), _subagent_records(
+            "parent-sid", cwd="/home/u/proj", in_tok=50, out_tok=20,
+            tool_names=("Bash",)))
+        _write_jsonl(os.path.join(p, "agent-bbb.jsonl"), _subagent_records(
+            "parent-sid", cwd="/home/u/proj", in_tok=10, out_tok=5))
+        return p
+
+    def test_subagents_folded_into_parent(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._store(root)
+            sessions, _ = cs.gather(root, date(2026, 6, 29), date(2026, 7, 5))
+        self.assertEqual(len(sessions), 1)              # both subagents absorbed
+        s = sessions[0]
+        self.assertEqual(s["session_id"], "parent-sid")
+        self.assertEqual(s["subagents"], 2)
+        self.assertEqual(s["tokens"]["input"], 100 + 50 + 10)
+        self.assertEqual(s["tokens"]["output"], 100 + 20 + 5)
+        self.assertIn("claude-haiku-4-5-20251001", s["models"])  # subagent model
+        self.assertIn("claude-opus-4-8", s["models"])            # parent model
+        self.assertEqual(s["tools"].get("Bash"), 1)              # subagent tool rolled up
+
+    def test_merged_cost_is_sum_of_parts(self):
+        with tempfile.TemporaryDirectory() as root:
+            p = self._store(root)
+            parent = cs.parse_session(os.path.join(p, "parent-sid.jsonl"))
+            sub_a = cs.parse_session(os.path.join(p, "agent-aaa.jsonl"))
+            sub_b = cs.parse_session(os.path.join(p, "agent-bbb.jsonl"))
+            sessions, _ = cs.gather(root, date(2026, 6, 29), date(2026, 7, 5))
+        self.assertAlmostEqual(
+            sessions[0]["cost_usd"],
+            round(parent["cost_usd"] + sub_a["cost_usd"] + sub_b["cost_usd"], 4),
+            places=4)
+
+    def test_orphan_subagent_kept_when_parent_absent(self):
+        with tempfile.TemporaryDirectory() as root:
+            p = os.path.join(root, "-home-u-proj")
+            os.makedirs(p)
+            _write_jsonl(os.path.join(p, "agent-lonely.jsonl"),
+                         _subagent_records("missing-parent"))
+            sessions, _ = cs.gather(root, date(2026, 6, 29), date(2026, 7, 5))
+        self.assertEqual(len(sessions), 1)
+        self.assertTrue(sessions[0]["is_subagent"])     # left visible on its own
+
+
 class TestFormat(unittest.TestCase):
     def test_human_int(self):
         self.assertEqual(cs.human_int(500), "500")
@@ -433,6 +578,37 @@ class TestCli(unittest.TestCase):
                 rc, out, err = self._run(["list", "--projects-dir", root])
         self.assertEqual(rc, 0)
         self.assertNotIn("Traceback", out + err)
+
+    def _store_cheap_new_pricey_old(self, root):
+        p = os.path.join(root, "-home-u-p")
+        os.makedirs(p)
+        _write_jsonl(os.path.join(p, "cheap.jsonl"), _session_records(
+            cwd="/home/u/p", ts_start="2026-07-02T08:00:00Z",
+            ts_end="2026-07-02T08:10:00Z", prompt="cheap", in_tok=10, out_tok=10))
+        _write_jsonl(os.path.join(p, "pricey.jsonl"), _session_records(
+            cwd="/home/u/p", ts_start="2026-06-30T08:00:00Z",
+            ts_end="2026-06-30T08:10:00Z", prompt="pricey",
+            in_tok=1_000_000, out_tok=1_000_000))
+
+    def test_list_sorts_by_cost_by_default(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._store_cheap_new_pricey_old(root)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                rc, out, err = self._run([
+                    "list", "--projects-dir", root, "--json",
+                    "--start", "2026-06-29", "--end", "2026-07-05"])
+        ids = [s["session_id"] for s in json.loads(out)["sessions"]]
+        self.assertEqual(ids, ["pricey", "cheap"])   # cost desc, despite cheap newer
+
+    def test_list_sort_recent_flips_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._store_cheap_new_pricey_old(root)
+            with mock.patch.dict(os.environ, {}, clear=True):
+                rc, out, err = self._run([
+                    "list", "--projects-dir", root, "--json", "--sort", "recent",
+                    "--start", "2026-06-29", "--end", "2026-07-05"])
+        ids = [s["session_id"] for s in json.loads(out)["sessions"]]
+        self.assertEqual(ids, ["cheap", "pricey"])   # newest first
 
     def test_show_by_prefix(self):
         with tempfile.TemporaryDirectory() as root:

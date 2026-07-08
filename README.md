@@ -12,7 +12,7 @@ front and loads the full instructions only when the task calls for it.
 
 | Skill | What it does |
 |---|---|
-| [`analyze-claude-sessions`](skills/analyze-claude-sessions/) | Analyze your Claude Code sessions for any time window — duration, token usage, API-equivalent cost, and an A–D cost-efficiency grade — from the local transcripts. Stdlib-only, 47 offline tests. |
+| [`analyze-claude-sessions`](skills/analyze-claude-sessions/) | Analyze your Claude Code sessions for any time window — duration, token usage, API-equivalent cost, and an A–D cost-efficiency grade — from the local transcripts. Stdlib-only, 57 offline tests. |
 
 ## Layout
 

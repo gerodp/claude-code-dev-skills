@@ -249,7 +249,7 @@ today.
 
 ```bash
 python3 scripts/analyze_claude_sessions.py check   # root + counts
-python3 scripts/test_analyze_claude_sessions.py    # 47 offline unit tests
+python3 scripts/test_analyze_claude_sessions.py    # 57 offline unit tests
 ```
 
 Tests are offline (no network, no real `~/.claude` — transcripts are synthesised
