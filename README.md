@@ -8,6 +8,12 @@ Each skill is a folder with a `SKILL.md` (frontmatter + agent-facing instruction
 and, optionally, supporting `scripts/`. Claude reads a skill's short description up
 front and loads the full instructions only when the task calls for it.
 
+## Skills
+
+| Skill | What it does |
+|---|---|
+| [`analyze-claude-sessions`](skills/analyze-claude-sessions/) | Analyze your Claude Code sessions for any time window — duration, token usage, API-equivalent cost, and an A–D cost-efficiency grade — from the local transcripts. Stdlib-only, 47 offline tests. |
+
 ## Layout
 
 ```
@@ -34,11 +40,23 @@ Instructions Claude follows when the skill is active…
 
 ## Install
 
-Symlink (or copy) a skill into your personal skills directory so Claude Code picks
-it up:
+Use the bundled installer to symlink skills into your personal skills directory
+(`~/.claude/skills`), so edits in this repo are live immediately:
 
 ```bash
-# Personal skills live under ~/.claude/skills/<name>/
+./install-local.sh                        # install every skill (skips _template)
+./install-local.sh analyze-claude-sessions   # only the named skill(s)
+./install-local.sh --list                 # preview what would be linked
+./install-local.sh --uninstall            # remove links that point back here
+```
+
+It never clobbers a real directory of the same name, and re-running is safe
+(idempotent). Prefer `--force` to replace a stale symlink that points elsewhere.
+Override the target with `CLAUDE_SKILLS_DIR=/path ./install-local.sh`.
+
+Or link one by hand:
+
+```bash
 ln -s "$PWD/skills/my-skill" ~/.claude/skills/my-skill
 ```
 
