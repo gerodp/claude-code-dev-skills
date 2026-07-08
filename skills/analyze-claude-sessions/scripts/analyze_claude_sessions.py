@@ -67,6 +67,11 @@ CTX_LEAN = 0.06 * CONTEXT_WINDOW      # <=  60k/turn — a tight, focused sessio
 CTX_MODERATE = 0.18 * CONTEXT_WINDOW  # <= 180k/turn — fine
 CTX_HEAVY = 0.35 * CONTEXT_WINDOW     # <= 350k/turn — carrying a lot; above = bloated
 MARATHON_DAYS = 2                     # wall-clock span that starts wasting 1h caches
+# Below this API-equivalent cost, a low output-share isn't worth acting on: a tiny
+# session (a brief tool run, a quick lookup) naturally reads more context than it
+# writes, and there's no meaningful "split this up" to do. Gate the low-output
+# flag / recommendation on it so it only fires on sessions big enough to matter.
+LOW_OUTPUT_MIN_COST = 5.0
 
 
 def model_family(model):
@@ -161,7 +166,7 @@ def session_efficiency(s):
         tips.append("Do a task in one sitting or /clear between days — long idle "
                     "gaps expire 1-hour caches, which get rewritten at a premium "
                     "with no reuse benefit.")
-    if total >= 1 and output_share < 0.25:
+    if total >= LOW_OUTPUT_MIN_COST and output_share < 0.25:
         flags.append(f"only {output_share * 100:.0f}% of spend produced output; "
                      f"{cache_share * 100:.0f}% was carrying context")
     if not flags:
@@ -178,6 +183,60 @@ def session_efficiency(s):
         "flags": flags,
         "tips": tips,
     }
+
+
+def _recommendation_items(s):
+    """Ordered cost-reduction levers for a session (most impactful first), each a
+    dict with a `full` phrasing and a `brief` one for a narrow table column.
+    Empty when the session is lean or has no priced usage. Every clause names the
+    concrete lever *and* the number that triggered it, so the advice is actionable
+    rather than generic.
+    """
+    eff = s.get("efficiency")
+    if not eff:
+        return []
+    items = []
+    if eff["avg_context_per_turn"] > CTX_MODERATE:
+        items.append({
+            "full": f"/compact at phase boundaries "
+                    f"(~{human_int(eff['avg_context_per_turn'])} ctx re-read/turn)",
+            "brief": "/compact"})
+    if eff["span_days"] >= MARATHON_DAYS:
+        items.append({
+            "full": f"do it in one sitting or /clear between days "
+                    f"(spans {fmt_duration(s['duration_seconds'])})",
+            "brief": "/clear"})
+    if s["cost_usd"] >= LOW_OUTPUT_MIN_COST and eff["output_cost_share"] < 0.25:
+        pct = eff["output_cost_share"] * 100
+        items.append({
+            "full": f"split unrelated tasks into separate sessions — only "
+                    f"{pct:.0f}% of this session's cost produced output "
+                    f"(the rest re-shipped context)",
+            "brief": f"split {pct:.0f}% out"})
+    return items
+
+
+def session_recommendation(s):
+    """The full, specific cost-reduction recommendation for a session (all levers
+    joined), or a lean/unpriced note. Used by `show`."""
+    if not s.get("efficiency"):
+        return "no priced usage — nothing to tune"
+    items = _recommendation_items(s)
+    if not items:
+        return "lean — no change needed"
+    return "; ".join(it["full"] for it in items)
+
+
+def session_recommendation_brief(s):
+    """Compact form for the `list` table's Recommendation column: **every**
+    applicable lever (each named with the number that triggered it), joined. Full
+    sentences are available via `show`."""
+    if not s.get("efficiency"):
+        return "-"
+    items = _recommendation_items(s)
+    if not items:
+        return "lean"
+    return ", ".join(it["brief"] for it in items)
 
 
 class ClaudeSessionsError(Exception):
@@ -388,6 +447,12 @@ def parse_session(path):
     subagent invocations, API errors, and files edited.
     """
     session_id = os.path.splitext(os.path.basename(path))[0]
+    # Subagent (Task) conversations are written to their own `agent-*.jsonl`
+    # transcript, whose records carry `sessionId` = the PARENT session's id. We
+    # detect them here and fold their tokens/cost into the parent later, so they
+    # don't show up as separate rows.
+    is_subagent = os.path.basename(path).startswith("agent-")
+    inner_session_id = None
     cwd = branch = version = slug = None
     first_dt = last_dt = None
     first_ts = last_ts = None
@@ -405,6 +470,11 @@ def parse_session(path):
     subagents = 0
     errors = 0
     files = collections.Counter()
+    # Claude Code re-emits the same assistant API response across several JSONL
+    # lines as it streams (each carrying the identical, final `usage`). Counting
+    # every record double-counts tokens/cost ~2x, so accumulate each unique
+    # `message.id` exactly once. This matches `/usage`'s per-session figures.
+    seen_msg_ids = set()
 
     try:
         fh = open(path, encoding="utf-8", errors="replace")
@@ -428,7 +498,9 @@ def parse_session(path):
                 custom_title = d.get("customTitle") or custom_title
                 continue
             if t == "agent-name":
-                subagents += 1
+                # An `agent-name` record re-labels *this* session (same sessionId),
+                # e.g. as its focus shifts across tasks — it is NOT a subagent. The
+                # real subagent count comes from merging `agent-*.jsonl` transcripts.
                 continue
 
             ts = d.get("timestamp")
@@ -440,6 +512,8 @@ def parse_session(path):
                     if last_dt is None or pdt > last_dt:
                         last_dt, last_ts = pdt, ts
 
+            if inner_session_id is None and d.get("sessionId"):
+                inner_session_id = d["sessionId"]
             if cwd is None and d.get("cwd"):
                 cwd = d["cwd"]
             if slug is None and d.get("slug"):
@@ -457,6 +531,12 @@ def parse_session(path):
 
             m = d.get("message")
             if t == "assistant" and isinstance(m, dict):
+                # Skip streaming duplicates of an already-counted response.
+                mid = m.get("id")
+                if mid is not None:
+                    if mid in seen_msg_ids:
+                        continue
+                    seen_msg_ids.add(mid)
                 assistant_turns += 1
                 mdl = m.get("model")
                 if mdl and mdl != "<synthetic>":
@@ -543,6 +623,9 @@ def parse_session(path):
     project = project_of(path, cwd)
     sess = {
         "session_id": session_id,
+        "internal_id": inner_session_id or session_id,
+        "is_subagent": is_subagent,
+        "parent_session_id": inner_session_id if is_subagent else None,
         "path": path,
         "slug": slug,
         "project": project,
@@ -588,16 +671,64 @@ def transcript_files(projects_dir):
                             recursive=True))
 
 
+def _merge_subagents(sessions):
+    """Fold each subagent (`agent-*.jsonl`) session into its parent, so a session's
+    row reflects the full cost of the work it drove — subagents included — instead
+    of scattering that spend across separate rows. Returns the list of sessions to
+    report: parents (with subagent usage merged in) plus any orphan subagent whose
+    parent isn't present. A subagent links to its parent via `parent_session_id`
+    (its transcript's `sessionId` field)."""
+    parents = {s["internal_id"]: s for s in sessions if not s["is_subagent"]}
+    out = []
+    for s in sessions:
+        if s["is_subagent"]:
+            p = parents.get(s["parent_session_id"])
+            if p is not None:
+                _fold_into(p, s)
+                continue  # absorbed — not a standalone row
+            # Orphan (parent outside the scan): keep it visible on its own.
+        out.append(s)
+    return out
+
+
+def _fold_into(p, sub):
+    """Accumulate one subagent session `sub` into its parent `p` in place, then
+    re-grade the parent. Time span is left as the parent's — subagents run within
+    it — so only usage/cost/activity roll up."""
+    for k in p["tokens"]:
+        p["tokens"][k] += sub["tokens"].get(k, 0)
+    for k in p["cost_parts"]:
+        p["cost_parts"][k] = round(p["cost_parts"][k] + sub["cost_parts"].get(k, 0.0), 4)
+    for mdl, c in sub["cost_by_model"].items():
+        p["cost_by_model"][mdl] = round(p["cost_by_model"].get(mdl, 0.0) + c, 4)
+    p["cost_usd"] = round(p["cost_usd"] + sub["cost_usd"], 4)
+    p["cost_complete"] = p["cost_complete"] and sub["cost_complete"]
+    p["assistant_turns"] += sub["assistant_turns"]
+    p["tool_calls"] += sub["tool_calls"]
+    for name, n in sub["tools"].items():
+        p["tools"][name] = p["tools"].get(name, 0) + n
+    p["errors"] += sub["errors"]
+    p["subagents"] += 1
+    p["models"] = sorted(set(p["models"]) | set(sub["models"]))
+    p["files_edited"] = sorted(set(p["files_edited"]) | set(sub["files_edited"]))
+    p["messages"] = p["prompts"] + p["assistant_turns"]
+    p["efficiency"] = session_efficiency(p)
+
+
 def gather(projects_dir, wstart, wend, *, project_filter=None):
     """Return (sessions, skipped): sessions active in [wstart, wend] sorted
-    newest-first; `skipped` counts transcripts with no datable activity."""
-    sessions, skipped = [], 0
-    pf = project_filter.lower() if project_filter else None
+    newest-first, with each subagent transcript folded into its parent; `skipped`
+    counts transcripts with no datable activity."""
+    parsed, skipped = [], 0
     for path in transcript_files(projects_dir):
         s = parse_session(path)
         if s is None:
             skipped += 1
             continue
+        parsed.append(s)
+    pf = project_filter.lower() if project_filter else None
+    sessions = []
+    for s in _merge_subagents(parsed):
         if not in_window(s["start_date"], s["end_date"], wstart, wend):
             continue
         if pf and pf not in s["project"].lower():
@@ -627,6 +758,48 @@ def _when(iso_local):
     return iso_local[5:16].replace("T", " ")
 
 
+def render_table(headers, rows, right_align=frozenset()):
+    """Render an aligned monospace table. `right_align` is the set of column
+    indexes to right-justify; all other columns are left-justified. Returns the
+    header row, a dashed separator, and one line per data row."""
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+
+    def line(cells):
+        return "  ".join(
+            cells[i].rjust(widths[i]) if i in right_align
+            else cells[i].ljust(widths[i]) for i in range(len(cells))).rstrip()
+
+    sep = "-" * (sum(widths) + 2 * (len(widths) - 1))
+    return "\n".join([line(headers), sep] + [line(r) for r in rows])
+
+
+def _list_row(s, rich):
+    """The table cells for one session — 5 columns plain, 11 columns with --rich."""
+    proj = _ellipsis(s["project_label"].rsplit("/", 1)[-1], 18 if rich else 24)
+    if not rich:
+        return [_when(s["start_local"]), s["duration"], str(s["prompts"]),
+                proj, _ellipsis(s["title"], 60)]
+    tk = s["tokens"]
+    eff = s.get("efficiency")
+    effcell = f"{eff['grade']} {eff['rating']}" if eff else "-"
+    marks = ([f"{s['subagents']} sub"] if s["subagents"] else []) \
+        + ([f"{s['errors']} err"] if s["errors"] else [])
+    if marks:
+        effcell += ", " + ", ".join(marks)
+    cost = fmt_usd(s["cost_usd"]) + ("" if s["cost_complete"] else "+")
+    return [
+        _when(s["start_local"]), s["duration"], str(s["prompts"]), proj,
+        _ellipsis(s["title"], 22),
+        _ellipsis(",".join(short_model(m) for m in s["models"]) or "-", 12),
+        f"{human_int(tk['input'])}/{human_int(tk['output'])}",
+        f"{human_int(tk['cache_read'])}/{human_int(tk['cache_creation'])}",
+        cost, effcell, session_recommendation_brief(s),
+    ]
+
+
 def render_list(sessions, skipped, wstart, wend, *, rich, shown, total,
                 project_filter):
     out = [_title_line("Claude sessions", wstart, wend)]
@@ -642,41 +815,40 @@ def render_list(sessions, skipped, wstart, wend, *, rich, shown, total,
         out.append("(no sessions active in this window)")
         return "\n".join(out)
 
-    pw = min(24, max((len(_ellipsis(s["project_label"].rsplit('/', 1)[-1], 24))
-                      for s in sessions), default=7))
-    for s in sessions:
-        proj = _ellipsis(s["project_label"].rsplit("/", 1)[-1], 24).ljust(pw)
-        line = (f"{_when(s['start_local'])}  {s['duration']:>6}  "
-                f"{s['prompts']:>3}p  {proj}  {_ellipsis(s['title'], 60)}")
-        out.append(line)
-        if rich:
-            tk = s["tokens"]
-            models = ",".join(short_model(m) for m in s["models"]) or "-"
-            cost = fmt_usd(s["cost_usd"]) + ("" if s["cost_complete"] else "+")
-            io_total = tk["input"] + tk["output"]
-            cache_total = tk["cache_read"] + tk["cache_creation"]
-            extra = (f"          {models}  io {human_int(io_total)}"
-                     f" [in {human_int(tk['input'])} out {human_int(tk['output'])}]"
-                     f"  cache {human_int(cache_total)}"
-                     f" [read {human_int(tk['cache_read'])}"
-                     f" write {human_int(tk['cache_creation'])}]"
-                     f"  API Cost {cost}  {s['tool_calls']} tool-calls")
-            eff = s.get("efficiency")
-            if eff:
-                extra += f"  eff {eff['grade']}({eff['rating']})"
-            if s["subagents"]:
-                extra += f"  {s['subagents']} subagent(s)"
-            if s["errors"]:
-                extra += f"  {s['errors']} api-error(s)"
-            out.append(extra)
+    if rich:
+        headers = ["When", "Duration", "Prompts", "Project", "Title", "Model",
+                   "Input/Output", "Cache Read/Write", "API Cost", "Efficiency",
+                   "Recommendation"]
+        right = {1, 2, 6, 7, 8}
+    else:
+        headers = ["When", "Duration", "Prompts", "Project", "Title"]
+        right = {1, 2}
+    out.append(render_table(headers, [_list_row(s, rich) for s in sessions], right))
+
     out.append("")
     out.append(f"Total: {total} session(s)"
                + (f", {skipped} skipped (no timestamps)" if skipped else "") + ".")
     if rich:
-        out.append("$ = API list-price equivalent (what pay-as-you-go would cost; "
-                   "not your subscription bill).")
-        out.append("eff = cost-efficiency grade A–D (context re-read per turn + "
-                   "span); run `efficiency` for the why + tips.")
+        out.append("")
+        out.append("Legend")
+        out.append("  Input/Output      input / output tokens.")
+        out.append("  Cache Read/Write  cache read / cache write tokens.")
+        out.append("  API Cost          API list-price equivalent (not your "
+                   "subscription bill); trailing '+' = a model in the mix was "
+                   "unpriced.")
+        out.append("  Efficiency        A lean · B moderate · C heavy · D bloated "
+                   "— graded on context re-read per turn; a multi-day span drops "
+                   "the grade. Trailing counts flag subagents (sub) / api-errors "
+                   "(err).")
+        out.append("  Recommendation    cost-reduction levers (run `show <id>` for "
+                   "full sentences):")
+        out.append("      /compact      heavy context re-read per turn — /compact "
+                   "at phase boundaries.")
+        out.append("      /clear        multi-day span — do it in one sitting or "
+                   "/clear between days.")
+        out.append("      split N% out  only N% of cost produced output — split "
+                   "unrelated tasks into separate sessions.")
+        out.append("      lean          nothing to tune.")
     return "\n".join(out)
 
 
@@ -943,6 +1115,10 @@ def do_list(args):
     d = _dir(args)
     wstart, wend = _window(args)
     sessions, skipped = gather(d, wstart, wend, project_filter=args.project)
+    # gather() returns newest-first; re-order by cost unless --sort recent. Python's
+    # sort is stable, so cost ties keep newest-first.
+    if getattr(args, "sort", "cost") == "cost":
+        sessions.sort(key=lambda s: s["cost_usd"], reverse=True)
     total = len(sessions)
     limit = args.limit if args.limit and args.limit > 0 else None
     shown = sessions[:limit] if limit else sessions
@@ -957,7 +1133,7 @@ def do_list(args):
             "sessions": [_json_safe(s) for s in shown],
         }, indent=2, ensure_ascii=False))
         return 0
-    print(render_list(shown, skipped, wstart, wend, rich=args.rich,
+    print(render_list(shown, skipped, wstart, wend, rich=not args.shorten,
                       shown=len(shown), total=total, project_filter=args.project))
     return 0
 
@@ -1068,6 +1244,15 @@ def do_show(args):
     if s is None:
         raise ClaudeSessionsError(
             f"session transcript could not be parsed: {shorten_home(path)}")
+    # For a parent session, fold in its subagent (`agent-*.jsonl`) transcripts so
+    # `show` matches the merged figures `list` reports.
+    if not s["is_subagent"]:
+        for ap in transcript_files(d):
+            if not os.path.basename(ap).startswith("agent-"):
+                continue
+            sub = parse_session(ap)
+            if sub and sub["is_subagent"] and sub["parent_session_id"] == s["internal_id"]:
+                _fold_into(s, sub)
     if args.json:
         print(json.dumps(_json_safe(s), indent=2, ensure_ascii=False))
         return 0
@@ -1102,8 +1287,15 @@ def build_parser():
 
     lst = sub.add_parser("list", help="sessions active in a window (default)")
     _add_window_args(lst)
+    lst.add_argument("--sort", choices=("cost", "recent"), default="cost",
+                     help="row order: 'cost' = most expensive first (default), "
+                          "'recent' = newest first")
+    lst.add_argument("--shorten", action="store_true",
+                     help="compact 5-column view (When, Duration, Prompts, "
+                          "Project, Title) — omits tokens, cost, efficiency")
     lst.add_argument("--rich", action="store_true",
-                     help="also show models, token usage, and tool activity")
+                     help="deprecated: the full table is now the default "
+                          "(this flag is accepted but has no effect)")
     lst.add_argument("--limit", type=int, default=100,
                      help="max sessions to show (newest first; default 100, 0=all)")
 

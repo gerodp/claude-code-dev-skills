@@ -21,7 +21,7 @@ Script: `scripts/analyze_claude_sessions.py` (Python 3.8+, standard library only
 ## When to Use
 
 - "What Claude sessions did I have **this week**?" → `list` (default window this week)
-- "My sessions **last week** with models and token usage?" → `list --period last-week --rich`
+- "My sessions **last week** with models and token usage?" → `list --period last-week`
 - "Sessions in the **myproject** repo this month?" → `list --project myproject --period this-month`
 - "**Where did my week go** across projects?" → `projects --period this-week`
 - "**Which sessions were wasteful / how do I spend less?**" → `efficiency --period this-week`
@@ -62,8 +62,9 @@ if the root isn't found.
 ### list — sessions active in a window (default)
 
 ```bash
-python3 $SCRIPT list                          # this week, newest first
-python3 $SCRIPT list --rich                    # + models, tokens, cost, efficiency
+python3 $SCRIPT list                          # this week, most expensive first — full table
+python3 $SCRIPT list --sort recent             # newest first instead of by cost
+python3 $SCRIPT list --shorten                 # compact 5-column view (no tokens/cost)
 python3 $SCRIPT list --project myproject       # only sessions whose project path contains "myproject"
 python3 $SCRIPT list --period last-week
 python3 $SCRIPT list --days 14
@@ -73,12 +74,33 @@ python3 $SCRIPT list --json
 ```
 
 `list` is the default, so `python3 $SCRIPT` with no args == this week's sessions.
-Each row shows **local start time, duration, prompt count, project, title**.
-`--rich` adds a second line per session with the models used, total input+output
-tokens (`io`, with the in/out split), total cache read+write tokens (`cache`,
-split), an **API Cost** figure (API-equivalent list price, not your bill), the
-tool-call count, and an **`eff` grade** (A–D cost-efficiency tag; see
-`efficiency`). Output is capped at `--limit` (default 100, newest first).
+Output is **always a table** (one row per session), sorted **most expensive first**
+by default — pass **`--sort recent`** for newest-first. By default it is the
+**full table** — models, token usage, cost, and efficiency (described below).
+Pass **`--shorten`** for the compact 5-column view: **When, Duration, Prompts**
+(typed prompts)**, Project, Title**. (`--rich` is still accepted for backward
+compatibility but is now a no-op, since the full table is the default.)
+
+**Subagents are folded into their parent.** A subagent (Task) conversation is
+written to its own `agent-*.jsonl` transcript whose `sessionId` points at the
+session that spawned it; the skill merges each one's tokens, cost, models, and
+tool activity into that parent row (and counts it in the `N sub` flag) instead of
+listing it separately. So a session's row and its `show` reflect the **full** cost
+of the work it drove, subagents included.
+
+The full table adds six columns to the compact five: **Model**, **Input/Output**
+(input/output tokens), **Cache Read/Write** (cache read/write tokens — each split
+by `/`), **API Cost** (API-equivalent list price, not your bill; a trailing `+`
+means a model in the mix was unpriced), **Efficiency** (A–D cost-efficiency grade
++ rating, followed by any subagent / api-error counts, e.g. `D bloated, 117 sub, 2
+err`), and **Recommendation** — the **compact** cost-reduction levers that apply to
+that session: `/compact` (heavy context re-read per turn), `/clear` (multi-day
+span), `split N% out` (only N% of the spend produced output — this lever only fires
+on sessions costing at least five dollars, since a tiny run naturally reads more
+context than it writes), or `lean` when nothing trips. A **Legend** printed under
+the table spells out every column and lever, so the cells stay short and the table
+fits the terminal; run `show <id>` for the full-sentence recommendation. Output is
+capped at `--limit` (default 100, newest first).
 
 ### efficiency — grade sessions by cost efficiency + suggest habits
 
@@ -145,7 +167,7 @@ counts, skills / MCP servers invoked, and the list of files edited.
 
 ## API-equivalent cost (what it is — and is NOT)
 
-`show`, `list --rich`, `projects`, and `efficiency` show a `$` figure computed from
+`show`, `list`, `projects`, and `efficiency` show a `$` figure computed from
 each session's recorded token `usage` at Anthropic's published **per-model list
 prices** (per 1M tokens):
 
@@ -167,7 +189,7 @@ prices** (per 1M tokens):
 
 ## Efficiency grade (how it's computed)
 
-`efficiency`, `list --rich`, and `show` grade each session **A–D** on *cost
+`efficiency`, `list`, and `show` grade each session **A–D** on *cost
 efficiency*. It is derived, not billed, and reads purely from the recorded token
 usage:
 
@@ -190,7 +212,8 @@ and do a task **in one sitting**.
 | `--start / --end` | explicit `YYYY-MM-DD` range (both required, end inclusive) |
 | `--project SUBSTR` | only sessions whose project path contains SUBSTR (case-insensitive) |
 | `--projects-dir PATH` | transcript root (overrides `$CLAUDE_PROJECTS_DIR` / the `~/.claude/projects` default) |
-| `--rich` | *(list only)* also show models, token usage, cost, efficiency |
+| `--sort` | *(list only)* `cost` (most expensive first, default) or `recent` (newest first) |
+| `--shorten` | *(list only)* compact 5-column view (default is the full table: models, tokens, cost, efficiency) |
 | `--limit N` | *(list/find only)* max rows to show, newest first (`0` = all) |
 | `--json` | machine-readable output |
 
@@ -199,7 +222,12 @@ today.
 
 ## How sessions are counted (read before interpreting numbers)
 
-- **One transcript file = one session** (`~/.claude/projects/<encoded-cwd>/<id>.jsonl`).
+- **One transcript file = one session** (`~/.claude/projects/<encoded-cwd>/<id>.jsonl`),
+  **except** subagent transcripts (`agent-*.jsonl`), which are **folded into the
+  parent** session named by their `sessionId` field — their tokens/cost/models/tools
+  merge into that parent row and bump its `N sub` count. (Note: `agent-name`
+  records inside a normal transcript just re-label that same session as its focus
+  shifts; they are **not** subagents and are not counted as such.)
 - **Window filter is by activity overlap:** a session is included if any of its
   activity falls inside the window. A long session that spans a week boundary
   appears in **both** weeks — intentional ("held during that week").
@@ -207,7 +235,11 @@ today.
   local timezone, so "this week" is Monday→today in *your* clock.
 - **Prompts** counts your **typed** turns only — tool-result turns, injected
   reminders, and slash-command wrappers are excluded. **Assistant turns** counts
-  each model response record.
+  each **unique** model response (`message.id`). Claude Code re-emits the same
+  response across several JSONL lines as it streams — all with the identical final
+  `usage` — so the skill de-duplicates by `message.id` before summing tokens/cost.
+  Counting every record would roughly **double** the figures; deduping makes them
+  line up with Claude Code's own `/usage` per-session totals.
 - **Title** prefers a user-set custom title, then the auto-generated AI title, then
   the first line of your first real prompt, then `(untitled)`.
 - Sessions with **no timestamps at all** can't be placed in a window and are
