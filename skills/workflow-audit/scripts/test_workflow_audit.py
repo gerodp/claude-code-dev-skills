@@ -618,6 +618,7 @@ class TestDedicatedSession(unittest.TestCase):
         self.assertIsNone(call["nested"])
         self.assertIn("SKILL.md", call["prompt"])
         self.assertIn('"facts"', call["prompt"])
+        self.assertIn("no shell", call["prompt"])
         # the audit itself ran: the watermark moved
         self.assertTrue(os.path.exists(os.path.join(self.state_dir, "state.json")))
 

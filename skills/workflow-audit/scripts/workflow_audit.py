@@ -973,7 +973,8 @@ def dedicated_prompt(out):
         "This is the dedicated session of the periodic workflow audit.\n"
         f"Read {skill_md} and follow it from step 2: the script has already run, and "
         "its JSON output is below. Do not run the script again and do not invoke the "
-        "skill through the Skill tool.\n"
+        "skill through the Skill tool. This session has no shell: use Read, Glob and "
+        "Grep, and write only the report.\n"
         f"REPORT_PATH: {out['report_path']}\n\n"
         + json.dumps(out, indent=1, sort_keys=True, default=str))
 

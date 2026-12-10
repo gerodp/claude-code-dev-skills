@@ -58,8 +58,9 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/workflow_audit.py" run --json
 
 When the prompt says this is the **dedicated session** (started by `launch` or by
 the reminder band), the script has already run and its JSON output is in the
-prompt: start at step 2. That session is headless: it can read anywhere but write
-only inside the state directory, and nobody can answer a question. Make the
+prompt: start at step 2. That session is headless: it has no shell, can read
+anywhere with Read, Glob and Grep, writes only inside the state directory, and
+nobody can answer a question. Make the
 reasonable choice and say in the report which one you made.
 
 ### 2. Read what changed
