@@ -129,3 +129,11 @@ test('Run launches the dedicated session and the band follows it to the report',
   expect(await ui.find({ type: 'Link' })).toBeUndefined()
   await ui.unmount()
 })
+
+test('an interval below one day counts as one day', { options: { intervalDays: 0 } }, async ($, on) => {
+  world(on, { [`${DIR}/state.json`]: { last_run: { at: new Date(NOW - 60_000).toISOString() } } })
+  await start($)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Button', key: 'run' })).toBeUndefined()
+  await ui.unmount()
+})

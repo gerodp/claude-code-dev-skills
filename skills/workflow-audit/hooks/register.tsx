@@ -106,7 +106,9 @@ async function close($: Engine, sessionId: string): Promise<void> {
 }
 
 export const register: Register = (on, options) => {
-  const intervalDays = Number(options.intervalDays ?? 7)
+  // The script skips a run less than a day after the last one, so a shorter
+  // interval would offer a button that does nothing.
+  const intervalDays = Math.max(1, Number(options.intervalDays ?? 7))
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
