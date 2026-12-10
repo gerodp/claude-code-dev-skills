@@ -20,7 +20,14 @@ skills/
         ├── <skill>.py             # the tool the skill drives
         └── test_<skill>.py        # offline tests, next to the script
 install-local.sh                   # symlinks skills into ~/.claude/skills
+.claude-plugin/marketplace.json    # lists the skills that are also plugins
 ```
+
+A skill folder can also be a plugin (`workflow-audit`): `.claude-plugin/plugin.json`
+with `"skills": ["./"]`, and `hooks/` with a hooks module (a mod) and its
+`*.test.ts(x)` files. Check one with `claude plugin validate skills/<name>` and
+`claude plugin test skills/<name>`; the engine writes `.claude-plugin/types/`
+when it loads the folder (gitignored).
 
 ## Editing skills locally
 
@@ -65,6 +72,10 @@ facts about that format, already handled in the code — preserve them:
   session. Fold these into the parent rather than listing them separately. A
   `type: "agent-name"` record inside a normal transcript is just a relabel of that
   same session — it is **not** a subagent.
+- **Headless sessions:** a record's `entrypoint` is `cli` for an interactive
+  session and `sdk-*` for `claude -p` and SDK hosts. Tools that drive Claude can
+  write far more headless sessions than the person starts by hand; keep them
+  apart from the person's prompts and habits (`workflow-audit` does).
 
 ## Shell note
 

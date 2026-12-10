@@ -1,0 +1,20 @@
+{
+  "name": "workflow-audit",
+  "version": "0.1.0",
+  "description": "Incremental audit of how you work with Claude Code, with a reminder band that runs it in a dedicated, resumable session.",
+  "author": {
+    "name": "gerodp"
+  },
+  "skills": [
+    "./"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "intervalDays": {
+      "type": "number",
+      "title": "Days between audits",
+      "description": "Show the reminder band when the last workflow audit is older than this many days.",
+      "default": 7
+    }
+  }
+}

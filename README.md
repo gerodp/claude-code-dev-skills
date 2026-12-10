@@ -13,6 +13,7 @@ front and loads the full instructions only when the task calls for it.
 | Skill | What it does |
 |---|---|
 | [`analyze-claude-sessions`](skills/analyze-claude-sessions/) | Analyze your Claude Code sessions for any time window — duration, token usage, API-equivalent cost, and an A–D cost-efficiency grade — from the local transcripts. Stdlib-only, 57 offline tests. |
+| [`workflow-audit`](skills/workflow-audit/) | Audit how you work with Claude Code, incrementally: each run reads only what happened since the last one and reports which findings are new, worse, better or resolved (blocked commands, repeated setup, sleep-polling, numbered answers that are always "1", slow hooks, long sessions, cost). Also a plugin: a reminder band runs it in a dedicated, resumable `claude -p` session. Stdlib-only. |
 
 ## Layout
 
@@ -24,6 +25,12 @@ skills/
         ├── <skill>.py
         └── test_<skill>.py # offline tests next to the script
 ```
+
+A skill folder can also be a **plugin**: a `.claude-plugin/plugin.json` with
+`"skills": ["./"]` makes the folder's own `SKILL.md` the plugin's skill, and a
+`hooks/` folder adds hooks or a mod. `workflow-audit` is one: its plugin carries a
+reminder band. The repository's `.claude-plugin/marketplace.json` lists such
+plugins.
 
 `SKILL.md` frontmatter is minimal:
 
@@ -61,6 +68,16 @@ ln -s "$PWD/skills/my-skill" ~/.claude/skills/my-skill
 ```
 
 Then in Claude Code, `/skills` lists it and the model invokes it on demand.
+
+A skill that is also a plugin (`workflow-audit`) loads as a plugin from
+`~/.claude/skills/<name>` too (`<name>@skills-dir`), so the installer is enough.
+To install it as a plugin from GitHub instead, type at the Claude Code prompt:
+
+```
+/plugin install workflow-audit --marketplace gerodp/claude-code-dev-skills
+```
+
+Answer `y` to add the marketplace, then pick a scope (user is the usual one).
 
 ## Conventions
 
