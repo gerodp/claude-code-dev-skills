@@ -131,6 +131,18 @@ async function copyCommand($: Engine, text: string, surface: RenderSurface): Pro
   $.ui.toast(copied.isCopied ? 'Copied: paste it in a terminal to join the audit session' : text)
 }
 
+async function help($: Engine, intervalDays: number): Promise<void> {
+  $.ui.toast(
+    'Workflow audit reads your local Claude Code transcripts since the last audit and reports what is ' +
+      'new, worse, better or resolved: blocked commands, repeated setup, sleep-polling, slow hooks, long ' +
+      'sessions, cost. Run audit starts it in a separate claude -p session, which writes an HTML report to ' +
+      `${await stateDir($)}; Copy resume copies the command that rejoins that session. This band shows once ` +
+      `a day when the last audit is at least ${intervalDays} days old. Snooze hides it for ${SNOOZE_DAYS} ` +
+      'days; X closes a finished report.',
+    { timeoutMs: 30_000 },
+  )
+}
+
 async function snooze($: Engine): Promise<void> {
   await $.store.set('snoozedUntil', (await $.clock.now()) + SNOOZE_DAYS * DAY)
   await update($, band, () => null)
@@ -171,6 +183,7 @@ export const register: Register = (on, options) => {
       <Button key="open" label={name} onPress={() => openFile($, path)} />
     )
     const closeButton = (sessionId: string) => <Button key="close" label="X" onPress={() => close($, sessionId)} />
+    const helpButton = <Button key="help" label="?" onPress={() => help($, intervalDays)} />
 
     if (current.kind === 'due') {
       const since = current.days === null ? 'never run' : `last run ${current.days} days ago`
@@ -180,6 +193,8 @@ export const register: Register = (on, options) => {
           <Button key="run" label="Run audit" onPress={() => runAudit($, intervalDays)} />
           {label(' ')}
           <Button key="snooze" label={`Snooze ${SNOOZE_DAYS} days`} onPress={() => snooze($)} />
+          {label(' ')}
+          {helpButton}
         </Box>
       )
     }
@@ -188,6 +203,8 @@ export const register: Register = (on, options) => {
         <Box>
           {label('Workflow audit running in a dedicated session ')}
           {copyResume(current.resume)}
+          {label(' ')}
+          {helpButton}
         </Box>
       )
     }
@@ -199,6 +216,8 @@ export const register: Register = (on, options) => {
           {label(' ')}
           {copyResume(current.resume)}
           {label(' ')}
+          {helpButton}
+          {label(' ')}
           {closeButton(current.sessionId)}
         </Box>
       )
@@ -207,6 +226,8 @@ export const register: Register = (on, options) => {
       <Box>
         {label('Workflow audit failed ')}
         {openButton('open log', current.log)}
+        {label(' ')}
+        {helpButton}
         {label(' ')}
         {closeButton(current.sessionId)}
       </Box>

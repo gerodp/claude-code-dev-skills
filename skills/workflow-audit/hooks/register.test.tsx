@@ -208,6 +208,32 @@ test('the band closes with [X] and opens files with buttons, not links', async (
   })
 })
 
+test('every state has a [?] button', async ($, on) => {
+  const files: Files = {}
+  world(on, files)
+  await eachState($, files, (name, drawn) => {
+    const help = nodes(drawn).find(n => n.type === 'Button' && n.props?.key === 'help')
+    expect([name, help?.props?.label]).toEqual([name, '?'])
+  })
+})
+
+test('[?] explains the band in a toast that stays a while', async ($, on) => {
+  world(on, {})
+  const toasts: Array<{ text: string; timeoutMs?: number }> = []
+  on('ui.toast', (_, e) => {
+    toasts.push({ text: e.text, timeoutMs: e.timeoutMs })
+    return { value: undefined }
+  })
+  await start($)
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  await ui.press({ key: 'help' })
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]?.text).toMatch(/transcripts/)
+  expect(toasts[0]?.text).toMatch(/at least 7 days old/)
+  expect(toasts[0]?.timeoutMs).toBe(30_000)
+  await ui.unmount()
+})
+
 function answerRuns(on: On, runs: string[][], stdout: object, missing: string[] = []) {
   on('process.run', (_, e) => {
     runs.push([...e.argv])
