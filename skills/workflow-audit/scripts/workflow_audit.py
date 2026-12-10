@@ -8,10 +8,12 @@ compactions, hook latency — derives findings with stable ids, and compares the
 with the findings ledger so the report says what is new, worse, better or gone.
 
 Standard library only. Reads ~/.claude/projects; writes only to its state
-directory (default ~/.claude/workflow-audit). Persisted files hold aggregates,
-never prompt text.
+directory (default ~/.local/share/workflow-audit, outside ~/.claude, which Claude
+Code protects from unattended writes). Persisted files hold aggregates, never
+prompt text.
 
     python3 workflow_audit.py run [--json] [--dry-run] [--force] [--since DATE] [--full]
+    python3 workflow_audit.py launch [--json]     # the audit in a detached `claude -p` session
     python3 workflow_audit.py status [--json]
     python3 workflow_audit.py dismiss ID | reopen ID
     python3 workflow_audit.py reset
@@ -22,8 +24,12 @@ import json
 import os
 import re
 import shlex
+import shutil
 import statistics
+import subprocess
 import sys
+import uuid
+import webbrowser
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -854,7 +860,8 @@ def _strip_private(facts):
 # --------------------------------------------------------------------------- #
 # Commands
 # --------------------------------------------------------------------------- #
-def cmd_run(args, now):
+def do_run(args, now):
+    """Run the audit and persist it (unless dry-run); returns the output dict."""
     state_path = os.path.join(args.state_dir, "state.json")
     state = _load(state_path, {})
     config = _load(os.path.join(args.state_dir, "config.json"), {})
@@ -864,9 +871,7 @@ def cmd_run(args, now):
     plan = plan_window(state, now, lookback_days=args.lookback_days, since=since,
                        full=args.full, force=args.force)
     if plan["skip"]:
-        out = {"skipped": True, "reason": plan["skip"], "last_run": state.get("last_run")}
-        _emit(out, args.json, lambda o: print(f"Skipped: {o['reason']}"))
-        return 0
+        return {"skipped": True, "reason": plan["skip"], "last_run": state.get("last_run")}
     sensitive = list(config.get("sensitive_paths") or []) + list(args.sensitive_path or [])
     facts = scan(args.projects_dir, plan["start"], plan["end"], home=args.home,
                  state_dir=args.state_dir, sensitive_paths=sensitive)["facts"]
@@ -886,7 +891,15 @@ def cmd_run(args, now):
         _save(state_path, {"version": STATE_VERSION, "watermark": iso(plan["end"]),
                            "last_run": {"id": run_id, "at": iso(now), "report": report},
                            "runs": int(state.get("runs") or 0) + 1})
-    _emit(out, args.json, _print_run)
+    return out
+
+
+def cmd_run(args, now):
+    out = do_run(args, now)
+    if out["skipped"]:
+        _emit(out, args.json, lambda o: print(f"Skipped: {o['reason']}"))
+    else:
+        _emit(out, args.json, _print_run)
     return 0
 
 
@@ -941,11 +954,122 @@ def cmd_reset(args, _now):
     return 0
 
 
+NESTED_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID",
+              "CLAUDE_CODE_CHILD_SESSION")
+
+
+def claude_argv(claude_bin, session_id):
+    """The dedicated session: headless, resumable by id, allowed to read
+    anywhere and to write only inside its working directory (acceptEdits).
+    The prompt goes on stdin."""
+    return [claude_bin, "-p", "--session-id", session_id, "--permission-mode", "acceptEdits",
+            "--allowedTools", "Read", "Glob", "Grep"]
+
+
+def dedicated_prompt(out):
+    skill_md = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "SKILL.md")
+    return (
+        "This is the dedicated session of the periodic workflow audit.\n"
+        f"Read {skill_md} and follow it from step 2: the script has already run, and "
+        "its JSON output is below. Do not run the script again and do not invoke the "
+        "skill through the Skill tool.\n"
+        f"REPORT_PATH: {out['report_path']}\n\n"
+        + json.dumps(out, indent=1, sort_keys=True, default=str))
+
+
+def _launch_path(state_dir):
+    return os.path.join(state_dir, "launch.json")
+
+
+def _alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def cmd_supervise(args, now):
+    """Run the audit, then the dedicated session on its output; record how
+    it ended in launch.json. Started detached by `launch`."""
+    path = _launch_path(args.state_dir)
+    record = {"session_id": args.session_id, "pid": os.getpid(), "started_at": iso(now),
+              "log": os.path.join(args.state_dir, "run.log"), "report": None,
+              "resume": f"cd {shlex.quote(args.state_dir)} && claude --resume {args.session_id}"}
+    _save(path, {**record, "status": "running"})
+    out = do_run(args, now)
+    if out["skipped"]:
+        _save(path, {**record, "status": "skipped", "reason": out["reason"]})
+        return 0
+    env = {k: v for k, v in os.environ.items() if k not in NESTED_ENV}
+    proc = subprocess.run(claude_argv(args.claude_bin, args.session_id),
+                          input=dedicated_prompt(out), text=True, cwd=args.state_dir, env=env)
+    report = out["report_path"] if os.path.exists(out["report_path"]) else None
+    status = "done" if proc.returncode == 0 and report else "failed"
+    _save(path, {**record, "status": status, "exit_code": proc.returncode, "report": report,
+                 "finished_at": iso(datetime.now(timezone.utc))})
+    if report and args.open:
+        webbrowser.open("file://" + report)
+    return proc.returncode
+
+
+def cmd_launch(args, now):
+    current = _load(_launch_path(args.state_dir), {})
+    started = parse_ts(current.get("started_at")) or EPOCH
+    if (current.get("status") == "running" and _alive(current.get("pid"))) or \
+            (current.get("status") == "starting" and now - started < timedelta(minutes=2)):
+        out = {"launched": False, "reason": "an audit session is already running",
+               **current}
+        _emit(out, args.json, lambda o: print(o["reason"]))
+        return 0
+    claude = shutil.which(args.claude_bin)
+    if claude is None:
+        out = {"launched": False, "reason": f"{args.claude_bin} not found on PATH"}
+        _emit(out, args.json, lambda o: print(f"error: {o['reason']}", file=sys.stderr))
+        return 1
+    session_id = str(uuid.uuid4())
+    os.makedirs(args.state_dir, exist_ok=True)
+    log = os.path.join(args.state_dir, "run.log")
+    argv = [sys.executable, os.path.abspath(__file__), "--projects-dir", args.projects_dir,
+            "--state-dir", args.state_dir, "--home", args.home, "_supervise",
+            "--session-id", session_id, "--claude-bin", claude]
+    if not args.open:
+        argv.append("--no-open")
+    if args.force:
+        argv.append("--force")
+    # Written before the supervisor starts, which rewrites it: guards a second
+    # launch in the moment before it does, and never overwrites its outcome.
+    _save(_launch_path(args.state_dir),
+          {"status": "starting", "session_id": session_id, "started_at": iso(now),
+           "log": log, "report": None})
+    with open(log, "w") as fh:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fh,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    out = {"launched": True, "pid": proc.pid, "session_id": session_id, "log": log,
+           "resume": f"cd {shlex.quote(args.state_dir)} && claude --resume {session_id}"}
+    _emit(out, args.json, lambda o: print(f"Audit started in a dedicated session.\n"
+                                          f"Resume it with: {o['resume']}"))
+    return 0
+
+
 def _emit(obj, as_json, text):
     if as_json:
         print(json.dumps(obj, indent=2, sort_keys=True, default=str))
     else:
         text(obj)
+
+
+def _run_options(p):
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--dry-run", action="store_true", help="compute and print, write nothing")
+    p.add_argument("--force", action="store_true", help="run even if the last run was recent")
+    p.add_argument("--since", help="start at YYYY-MM-DD instead of the watermark")
+    p.add_argument("--full", action="store_true", help="analyse every transcript on disk")
+    p.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS,
+                   help="window of the first run (default 30)")
+    p.add_argument("--sensitive-path", action="append",
+                   help="count commands that touch this path (repeatable)")
 
 
 def build_parser():
@@ -954,20 +1078,24 @@ def build_parser():
     p.add_argument("--projects-dir", default=os.environ.get("CLAUDE_PROJECTS_DIR")
                    or os.path.join(home, ".claude", "projects"))
     p.add_argument("--state-dir", default=os.environ.get("WORKFLOW_AUDIT_DIR")
-                   or os.path.join(home, ".claude", "workflow-audit"))
+                   or os.path.join(os.environ.get("XDG_DATA_HOME")
+                                   or os.path.join(home, ".local", "share"), "workflow-audit"))
     p.add_argument("--home", default=home, help=argparse.SUPPRESS)
     p.add_argument("--now", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="analyse activity since the last run")
-    run.add_argument("--json", action="store_true")
-    run.add_argument("--dry-run", action="store_true", help="compute and print, write nothing")
-    run.add_argument("--force", action="store_true", help="run even if the last run was recent")
-    run.add_argument("--since", help="start at YYYY-MM-DD instead of the watermark")
-    run.add_argument("--full", action="store_true", help="analyse every transcript on disk")
-    run.add_argument("--lookback-days", type=int, default=DEFAULT_LOOKBACK_DAYS,
-                     help="window of the first run (default 30)")
-    run.add_argument("--sensitive-path", action="append",
-                     help="count commands that touch this path (repeatable)")
+    _run_options(run)
+    launch = sub.add_parser("launch", help="run the audit in a detached, resumable "
+                            "`claude -p` session")
+    launch.add_argument("--json", action="store_true")
+    launch.add_argument("--force", action="store_true", help="run even if the last run was recent")
+    supervise = sub.add_parser("_supervise")
+    _run_options(supervise)
+    supervise.add_argument("--session-id", required=True)
+    for lp in (launch, supervise):
+        lp.add_argument("--claude-bin", default="claude")
+        lp.add_argument("--no-open", dest="open", action="store_false",
+                        help="do not open the report when the session ends")
     st = sub.add_parser("status", help="last run and the findings ledger")
     st.add_argument("--json", action="store_true")
     for name in ("dismiss", "reopen"):
@@ -983,6 +1111,10 @@ def main(argv=None):
     now = parse_ts(args.now) if args.now else datetime.now(timezone.utc)
     if args.command == "run":
         return cmd_run(args, now)
+    if args.command == "launch":
+        return cmd_launch(args, now)
+    if args.command == "_supervise":
+        return cmd_supervise(args, now)
     if args.command == "status":
         return cmd_status(args, now)
     if args.command == "dismiss":

@@ -9,9 +9,11 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 import workflow_audit as wa
 
@@ -540,6 +542,119 @@ class TestRunEndToEnd(ScanCase):
         facts = json.loads(out)["facts"]
         self.assertEqual(facts["sensitive"]["~/Library/App"]["writes"], 1)
 
+
+
+# --------------------------------------------------------------------------- #
+# The dedicated session: launch and supervise
+# --------------------------------------------------------------------------- #
+FAKE_CLAUDE = """#!/usr/bin/env python3
+import json, os, re, sys, time
+time.sleep(float(os.environ.get("FAKE_DELAY", "0")))
+prompt = sys.stdin.read()
+cwd = os.getcwd()
+with open(os.path.join(cwd, "fake-call.json"), "w") as fh:
+    json.dump({"argv": sys.argv[1:], "cwd": cwd, "nested": os.environ.get("CLAUDECODE"),
+               "prompt": prompt}, fh)
+code = int(os.environ.get("FAKE_EXIT", "0"))
+if code == 0:
+    report = re.search(r"REPORT_PATH: (\\S+)", prompt).group(1)
+    os.makedirs(os.path.dirname(report), exist_ok=True)
+    open(report, "w").write("<html></html>")
+sys.exit(code)
+"""
+
+
+class TestDedicatedSession(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = os.path.join(self.tmp.name, "state")
+        self.projects = os.path.join(self.tmp.name, "projects")
+        os.makedirs(os.path.join(self.projects, "-home-u-proj"))
+        self.fake = os.path.join(self.tmp.name, "claude")
+        with open(self.fake, "w") as fh:
+            fh.write(FAKE_CLAUDE)
+        os.chmod(self.fake, 0o755)
+        self.env = mock.patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_EXIT": "0",
+                                                "FAKE_DELAY": "0"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def main(self, *args):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = wa.main(["--projects-dir", self.projects, "--state-dir", self.state_dir,
+                            "--home", HOME, *args])
+        return code, buf.getvalue()
+
+    def supervise(self):
+        return self.main("_supervise", "--session-id", "sid-1", "--claude-bin", self.fake,
+                         "--no-open")
+
+    def launch_file(self):
+        with open(os.path.join(self.state_dir, "launch.json")) as fh:
+            return json.load(fh)
+
+    def test_claude_argv_allows_reading_only(self):
+        argv = wa.claude_argv("claude", "abc")
+        self.assertEqual(argv[:2], ["claude", "-p"])
+        self.assertEqual(argv[argv.index("--session-id") + 1], "abc")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
+        allowed = argv[argv.index("--allowedTools") + 1:]
+        self.assertEqual(sorted(allowed), ["Glob", "Grep", "Read"])
+
+    def test_supervise_runs_the_audit_then_the_session(self):
+        code, _ = self.supervise()
+        self.assertEqual(code, 0)
+        launch = self.launch_file()
+        self.assertEqual(launch["status"], "done")
+        self.assertEqual(launch["exit_code"], 0)
+        self.assertTrue(os.path.exists(launch["report"]))
+        self.assertEqual(launch["session_id"], "sid-1")
+        call = json.load(open(os.path.join(self.state_dir, "fake-call.json")))
+        self.assertEqual(os.path.realpath(call["cwd"]), os.path.realpath(self.state_dir))
+        self.assertIsNone(call["nested"])
+        self.assertIn("SKILL.md", call["prompt"])
+        self.assertIn('"facts"', call["prompt"])
+        # the audit itself ran: the watermark moved
+        self.assertTrue(os.path.exists(os.path.join(self.state_dir, "state.json")))
+
+    def test_supervise_records_failure(self):
+        os.environ["FAKE_EXIT"] = "3"
+        self.supervise()
+        launch = self.launch_file()
+        self.assertEqual(launch["status"], "failed")
+        self.assertEqual(launch["exit_code"], 3)
+        self.assertIsNone(launch["report"])
+
+    def test_supervise_skips_without_a_session_when_too_soon(self):
+        self.supervise()
+        os.remove(os.path.join(self.state_dir, "fake-call.json"))
+        self.supervise()
+        self.assertEqual(self.launch_file()["status"], "skipped")
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, "fake-call.json")))
+
+    def test_launch_detaches_once(self):
+        os.environ["FAKE_DELAY"] = "1"
+        args = ("launch", "--json", "--claude-bin", self.fake, "--no-open")
+        code, out = self.main(*args)
+        self.assertEqual(code, 0)
+        first = json.loads(out)
+        self.assertTrue(first["launched"])
+        self.assertIn("claude --resume " + first["session_id"], first["resume"])
+        _, out = self.main(*args)
+        self.assertFalse(json.loads(out)["launched"])
+        deadline = time.time() + 20
+        while time.time() < deadline and self.launch_file().get("status") != "done":
+            time.sleep(0.2)
+        self.assertEqual(self.launch_file()["status"], "done")
+
+    def test_launch_without_claude_on_path(self):
+        code, out = self.main("launch", "--json", "--claude-bin", "/nonexistent/claude")
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["launched"])
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
