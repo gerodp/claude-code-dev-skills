@@ -112,13 +112,20 @@ test('Run launches the dedicated session and the band follows it to the report',
       },
     }
   })
+  const copied: string[] = []
+  on('ui.copy', (_, e) => {
+    copied.push(e.text)
+    return { value: { isCopied: true } }
+  })
   await start($)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   await ui.press({ key: 'run' })
 
   expect(runs).toHaveLength(1)
   expect(runs[0]?.slice(-4)).toEqual(['--state-dir', DIR, 'launch', '--json'])
-  expect((await ui.find({ type: 'Text', text: /running/ }))?.text).toContain('claude --resume s1')
+  expect(await ui.find({ type: 'Text', text: /running/ })).toBeDefined()
+  await ui.press({ key: 'copy' })
+  expect(copied).toEqual(['cd d && claude --resume s1'])
 
   files[`${DIR}/launch.json`] = {
     status: 'done', session_id: 's1', report: `${DIR}/reports/r.html`, resume: 'cd d && claude --resume s1',
@@ -136,4 +143,30 @@ test('an interval below one day counts as one day', { options: { intervalDays: 0
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   expect(await ui.find({ type: 'Button', key: 'run' })).toBeUndefined()
   await ui.unmount()
+})
+
+// A row of the band that never takes more than one line: a flat Box, no column.
+function isOneRow(el: unknown): boolean {
+  const node = el as { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+  if (node.type !== 'Box' || node.props?.flexDirection === 'column') return false
+  return !(node.children ?? []).some(c => typeof c === 'object' && c !== null && (c as { type?: string }).type === 'Box')
+}
+
+test('every state of the band is one row', async ($, on) => {
+  const files: Files = {}
+  world(on, files)
+  const states: Array<[string, Files]> = [
+    ['due', {}],
+    ['running', { [`${DIR}/launch.json`]: { status: 'running', started_at: new Date(NOW).toISOString(), resume: 'r' } }],
+    ['ready', { [`${DIR}/launch.json`]: { status: 'done', session_id: 'a', report: `${DIR}/reports/r.html`, resume: 'r' } }],
+    ['failed', { [`${DIR}/launch.json`]: { status: 'failed', session_id: 'b', log: `${DIR}/run.log`, resume: 'r' } }],
+  ]
+  for (const [name, state] of states) {
+    for (const key of Object.keys(files)) delete files[key]
+    Object.assign(files, state)
+    await start($)
+    const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+    expect([name, isOneRow(await ui.drawn())]).toEqual([name, true])
+    await ui.unmount()
+  }
 })

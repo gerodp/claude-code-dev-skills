@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface as Engine, Register } from 'claude-code'
+import type { EngineInterface as Engine, Register, RenderSurface } from 'claude-code'
 
 import type { Band } from '../types'
 import { decide } from './band'
@@ -95,6 +95,11 @@ async function runAudit($: Engine, intervalDays: number): Promise<void> {
   }
 }
 
+async function copyCommand($: Engine, text: string, surface: RenderSurface): Promise<void> {
+  const copied = await $.ui.copy({ text, surface })
+  $.ui.toast(copied.isCopied ? 'Copied: paste it in a terminal to join the audit session' : text)
+}
+
 async function snooze($: Engine): Promise<void> {
   await $.store.set('snoozedUntil', (await $.clock.now()) + SNOOZE_DAYS * DAY)
   await update($, band, () => null)
@@ -122,13 +127,19 @@ export const register: Register = (on, options) => {
       return next(e)
     }
     const { Box, Button, Link, Text } = $.ui.resolve(e)
+    // One line in every state: a flat row, its text cut rather than wrapped.
+    const copyResume = (resume: string) => (
+      <Button key="copy" label="Copy resume" onPress={press => copyCommand($, resume, press.surface)} />
+    )
+    const closeButton = (sessionId: string) => (
+      <Button key="close" label="Close" onPress={() => close($, sessionId)} />
+    )
 
     if (current.kind === 'due') {
-      const since =
-        current.days === null ? 'No workflow audit yet.' : `Last workflow audit ${current.days} days ago.`
+      const since = current.days === null ? 'never run' : `last run ${current.days} days ago`
       return (
         <Box>
-          <Text dimColor>{since} </Text>
+          <Text dimColor wrap="truncate-end">Workflow audit: {since} </Text>
           <Button key="run" label="Run audit" onPress={() => runAudit($, intervalDays)} />
           <Text> </Text>
           <Button key="snooze" label={`Snooze ${SNOOZE_DAYS} days`} onPress={() => snooze($)} />
@@ -138,27 +149,29 @@ export const register: Register = (on, options) => {
     if (current.kind === 'running') {
       return (
         <Box>
-          <Text dimColor>Workflow audit running in a dedicated session. To join it: {current.resume}</Text>
+          <Text dimColor wrap="truncate-end">Workflow audit running in a dedicated session </Text>
+          {copyResume(current.resume)}
         </Box>
       )
     }
     if (current.kind === 'ready') {
       return (
-        <Box flexDirection="column">
-          <Box>
-            <Text>Workflow audit report ready: </Text>
-            <Link href={`file://${current.report}`} label="open report" />
-            <Text> </Text>
-            <Button key="close" label="Close" onPress={() => close($, current.sessionId)} />
-          </Box>
-          <Text dimColor>Ask about it: {current.resume}</Text>
+        <Box>
+          <Text wrap="truncate-end">Workflow audit ready: </Text>
+          <Link href={`file://${current.report}`} label="open report" />
+          <Text> </Text>
+          {copyResume(current.resume)}
+          <Text> </Text>
+          {closeButton(current.sessionId)}
         </Box>
       )
     }
     return (
       <Box>
-        <Text color="yellow">Workflow audit failed; log: {current.log} </Text>
-        <Button key="close" label="Close" onPress={() => close($, current.sessionId)} />
+        <Text color="yellow" wrap="truncate-end">Workflow audit failed: </Text>
+        <Link href={`file://${current.log}`} label="open log" />
+        <Text> </Text>
+        {closeButton(current.sessionId)}
       </Box>
     )
   })

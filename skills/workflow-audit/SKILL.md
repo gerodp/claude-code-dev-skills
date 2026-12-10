@@ -182,10 +182,11 @@ asks before any write there, and nobody can answer in a headless session.
 
 The plugin that ships this skill also carries a mod: at the start of an
 interactive session, when the last audit is older than `intervalDays` (7 by
-default) or there has never been one, a band above the prompt offers **Run
-audit** (which calls `launch`) and **Snooze 7 days**. It shows at most once a day
-across sessions, tells you when the report is ready, and never adds anything to
-the model's context.
+default) or there has never been one, a one-line band above the prompt offers
+**Run audit** (which calls `launch`) and **Snooze 7 days**. It shows at most once
+a day across sessions; when the report is ready it links to it and copies the
+command that resumes the audit session (**Copy resume**). It never adds anything
+to the model's context.
 
 ## Verification
 
