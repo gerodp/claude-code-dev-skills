@@ -8,12 +8,14 @@ compactions, hook latency — derives findings with stable ids, and compares the
 with the findings ledger so the report says what is new, worse, better or gone.
 
 Standard library only. Reads ~/.claude/projects; writes only to its state
-directory (default ~/.local/share/workflow-audit, outside ~/.claude, which Claude
-Code protects from unattended writes). Persisted files hold aggregates, never
-prompt text.
+directory (default ~/.local/share/workflow-audit, %LOCALAPPDATA%\\workflow-audit
+on Windows: outside ~/.claude, which Claude Code protects from unattended
+writes). Persisted files hold aggregates, never prompt text. Runs on macOS,
+Linux and Windows.
 
     python3 workflow_audit.py run [--json] [--dry-run] [--force] [--since DATE] [--full]
     python3 workflow_audit.py launch [--json]     # the audit in a detached `claude -p` session
+    python3 workflow_audit.py open [PATH]         # the last report (or PATH) in the browser
     python3 workflow_audit.py status [--json]
     python3 workflow_audit.py dismiss ID | reopen ID
     python3 workflow_audit.py reset
@@ -32,6 +34,7 @@ import uuid
 import webbrowser
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 STATE_VERSION = 1
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -69,7 +72,7 @@ SETUP_PATTERNS = [
     ("uv sync", re.compile(r"\buv\s+sync\b")),
     ("pip install", re.compile(r"\bpip3?\s+install\b")),
 ]
-PATH_RE = re.compile(r"(?:~|/)[^\s'\"`:]*/[^\s'\"`:]*")
+PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|~|/)[^\s'\"`:]*[\\/][^\s'\"`:]*")
 SLEEP_RE = re.compile(r"(?:^|[;&|(]\s*|\bdo\s+)sleep\s+\d")
 SQL_WRITE_RE = re.compile(r"\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|VACUUM)\b", re.I)
 SHELL_WRITE_RE = re.compile(r"(?:^|[;&|]\s*)(?:rm|mv|cp|truncate)\s|>\s*\S")
@@ -216,8 +219,11 @@ def setup_families(cmd):
 
 
 def tilde(path, home):
-    if path and home and (path == home or path.startswith(home.rstrip("/") + "/")):
-        return "~" + path[len(home.rstrip("/")):]
+    if not path or not home:
+        return path
+    base = home.rstrip("/\\")
+    if path == base or (path.startswith(base) and path[len(base)] in "/\\"):
+        return "~" + path[len(base):]
     return path
 
 
@@ -225,14 +231,14 @@ def launch_root(cwd, home):
     if not cwd:
         return "(unknown)"
     path = tilde(cwd, home)
-    m = re.match(r"(.*?/[^/]*worktrees?)/[^/]+(?:/.*)?$", path)
-    return m.group(1) + "/*" if m else path
+    m = re.match(r"(.*?[\\/][^\\/]*worktrees?)([\\/])[^\\/]+(?:[\\/].*)?$", path)
+    return m.group(1) + m.group(2) + "*" if m else path
 
 
 def hook_label(cmd, home):
     cmd = re.sub(r"\$\{HOME-?\}|\$HOME\b", "~", cmd or "")
     cmd = re.sub(r"\$\{CLAUDE_PLUGIN_ROOT\}|\$CLAUDE_PLUGIN_ROOT\b", "<plugin>", cmd)
-    m = re.search(r"[~<>\w./-]*[\w-]+\.(?:sh|py|js|mjs|ts|cmd|rb)\b", cmd)
+    m = re.search(r"[~<>\w.:/\\-]*[\w-]+\.(?:sh|py|js|mjs|ts|cmd|bat|ps1|rb)\b", cmd)
     if m:
         path = tilde(m.group(0), home)
         if path.startswith(("~", "<plugin>")):
@@ -354,8 +360,9 @@ def _agent_type(path):
 def _under(path, root):
     if not path or not root:
         return False
-    a, b = os.path.realpath(path), os.path.realpath(root)
-    return a == b or a.startswith(b.rstrip("/") + "/")
+    a = os.path.normcase(os.path.realpath(path))
+    b = os.path.normcase(os.path.realpath(root))
+    return a == b or a.startswith(b.rstrip("/\\") + os.sep)
 
 
 class _Scan:
@@ -983,12 +990,63 @@ def _launch_path(state_dir):
     return os.path.join(state_dir, "launch.json")
 
 
-def _alive(pid):
+def _alive(pid, windows=None):
+    windows = os.name == "nt" if windows is None else windows
     try:
-        os.kill(int(pid), 0)
-    except (OSError, TypeError, ValueError):
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if windows:  # os.kill(pid, 0) would terminate it there
+        return _windows_alive(pid)
+    try:
+        os.kill(pid, 0)
+    except OSError:
         return False
     return True
+
+
+def _windows_alive(pid):
+    import ctypes  # Windows only: probe the process without touching it
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return False
+    try:
+        code = ctypes.c_ulong()
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def detach_kwargs(windows=None):
+    """Popen options for a child that outlives the session that started it."""
+    windows = os.name == "nt" if windows is None else windows
+    if windows:  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        return {"creationflags": 0x00000200 | 0x08000000}
+    return {"start_new_session": True}
+
+
+def resume_command(state_dir, session_id, windows=None):
+    windows = os.name == "nt" if windows is None else windows
+    if windows:  # PowerShell, the default Windows shell
+        return f'cd "{state_dir}"; claude --resume {session_id}'
+    return f"cd {shlex.quote(state_dir)} && claude --resume {session_id}"
+
+
+def default_state_dir(env, home, windows=None):
+    windows = os.name == "nt" if windows is None else windows
+    if env.get("WORKFLOW_AUDIT_DIR"):
+        return env["WORKFLOW_AUDIT_DIR"]
+    if windows:
+        base = env.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+    else:
+        base = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    return os.path.join(base, "workflow-audit")
+
+
+def open_in_browser(path):
+    return bool(webbrowser.open(Path(path).resolve().as_uri()))
 
 
 def cmd_supervise(args, now):
@@ -997,7 +1055,7 @@ def cmd_supervise(args, now):
     path = _launch_path(args.state_dir)
     record = {"session_id": args.session_id, "pid": os.getpid(), "started_at": iso(now),
               "log": os.path.join(args.state_dir, "run.log"), "report": None,
-              "resume": f"cd {shlex.quote(args.state_dir)} && claude --resume {args.session_id}"}
+              "resume": resume_command(args.state_dir, args.session_id)}
     _save(path, {**record, "status": "running"})
     out = do_run(args, now)
     if out["skipped"]:
@@ -1005,13 +1063,14 @@ def cmd_supervise(args, now):
         return 0
     env = {k: v for k, v in os.environ.items() if k not in NESTED_ENV}
     proc = subprocess.run(claude_argv(args.claude_bin, args.session_id),
-                          input=dedicated_prompt(out), text=True, cwd=args.state_dir, env=env)
+                          input=dedicated_prompt(out), text=True, encoding="utf-8",
+                          cwd=args.state_dir, env=env)
     report = out["report_path"] if os.path.exists(out["report_path"]) else None
     status = "done" if proc.returncode == 0 and report else "failed"
     _save(path, {**record, "status": status, "exit_code": proc.returncode, "report": report,
                  "finished_at": iso(datetime.now(timezone.utc))})
     if report and args.open:
-        webbrowser.open("file://" + report)
+        open_in_browser(report)
     return proc.returncode
 
 
@@ -1044,14 +1103,27 @@ def cmd_launch(args, now):
     _save(_launch_path(args.state_dir),
           {"status": "starting", "session_id": session_id, "started_at": iso(now),
            "log": log, "report": None})
-    with open(log, "w") as fh:
+    with open(log, "w", encoding="utf-8") as fh:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fh,
-                                stderr=subprocess.STDOUT, start_new_session=True)
+                                stderr=subprocess.STDOUT, **detach_kwargs())
     out = {"launched": True, "pid": proc.pid, "session_id": session_id, "log": log,
-           "resume": f"cd {shlex.quote(args.state_dir)} && claude --resume {session_id}"}
+           "resume": resume_command(args.state_dir, session_id)}
     _emit(out, args.json, lambda o: print(f"Audit started in a dedicated session.\n"
                                           f"Resume it with: {o['resume']}"))
     return 0
+
+
+def cmd_open(args, _now):
+    path = args.path or (_load(os.path.join(args.state_dir, "state.json"), {})
+                         .get("last_run") or {}).get("report")
+    if not path or not os.path.exists(path):
+        out = {"opened": False, "reason": f"nothing to open: {path or 'no report yet'}"}
+        _emit(out, args.json, lambda o: print(o["reason"], file=sys.stderr))
+        return 1
+    out = {"opened": open_in_browser(path), "path": path}
+    _emit(out, args.json, lambda o: print(("Opened " if o["opened"] else "Could not open ")
+                                          + o["path"]))
+    return 0 if out["opened"] else 1
 
 
 def _emit(obj, as_json, text):
@@ -1078,9 +1150,7 @@ def build_parser():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--projects-dir", default=os.environ.get("CLAUDE_PROJECTS_DIR")
                    or os.path.join(home, ".claude", "projects"))
-    p.add_argument("--state-dir", default=os.environ.get("WORKFLOW_AUDIT_DIR")
-                   or os.path.join(os.environ.get("XDG_DATA_HOME")
-                                   or os.path.join(home, ".local", "share"), "workflow-audit"))
+    p.add_argument("--state-dir", default=default_state_dir(os.environ, home))
     p.add_argument("--home", default=home, help=argparse.SUPPRESS)
     p.add_argument("--now", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="command", required=True)
@@ -1097,6 +1167,9 @@ def build_parser():
         lp.add_argument("--claude-bin", default="claude")
         lp.add_argument("--no-open", dest="open", action="store_false",
                         help="do not open the report when the session ends")
+    op = sub.add_parser("open", help="open the last report, or PATH, in the browser")
+    op.add_argument("path", nargs="?")
+    op.add_argument("--json", action="store_true")
     st = sub.add_parser("status", help="last run and the findings ledger")
     st.add_argument("--json", action="store_true")
     for name in ("dismiss", "reopen"):
@@ -1107,6 +1180,11 @@ def build_parser():
 
 
 def main(argv=None):
+    # A piped stdout on Windows encodes as cp1252, which lacks letters a path
+    # can hold; whoever reads this output reads UTF-8.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     args.state_dir = os.path.abspath(os.path.expanduser(args.state_dir))
     now = parse_ts(args.now) if args.now else datetime.now(timezone.utc)
@@ -1118,6 +1196,8 @@ def main(argv=None):
         return cmd_supervise(args, now)
     if args.command == "status":
         return cmd_status(args, now)
+    if args.command == "open":
+        return cmd_open(args, now)
     if args.command == "dismiss":
         return cmd_set(args, now, "dismissed")
     if args.command == "reopen":

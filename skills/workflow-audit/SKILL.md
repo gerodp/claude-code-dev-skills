@@ -5,6 +5,8 @@ context: fork
 background: false
 allowed-tools:
   - Bash(python3 "${CLAUDE_SKILL_DIR}/scripts/workflow_audit.py" *)
+  - Bash(py -3 "${CLAUDE_SKILL_DIR}/scripts/workflow_audit.py" *)
+  - Bash(python "${CLAUDE_SKILL_DIR}/scripts/workflow_audit.py" *)
   - Read
   - Glob
   - Grep
@@ -44,6 +46,9 @@ library only, no network).
 ```bash
 python3 "${CLAUDE_SKILL_DIR}/scripts/workflow_audit.py" run --json
 ```
+
+The script runs on macOS, Linux and Windows. On Windows `python3` is usually
+missing: use `py -3`, or `python`, wherever these commands say `python3`.
 
 - `"skipped": true` means the last run covered activity up to less than a day
   ago. Tell the person when the last run was and where its report is
@@ -153,20 +158,22 @@ python3 "$S" status --json        # last run, watermark and the findings ledger
 python3 "$S" dismiss <finding-id> # accept a finding: hidden until it gets 50% worse
 python3 "$S" reopen <finding-id>
 python3 "$S" launch               # the whole audit in a detached `claude -p` session
+python3 "$S" open [path]          # the last report, or path, in the browser
 python3 "$S" reset                # forget the watermark and the ledger (keeps runs and reports)
 ```
 
 `launch` runs the audit, then a headless session (`claude -p --session-id <id>
 --permission-mode acceptEdits --allowedTools Read Glob Grep`) in the state
 directory, which writes the report there; when it ends, `launch.json` records
-how, and the report opens in the browser. Resume that session with
-`cd <state dir> && claude --resume <id>`. The audit never counts its own
-sessions.
+how, and the report opens in the browser. Resume that session with the
+`resume` command `launch.json` records (`cd <state dir> && claude --resume
+<id>`). The audit never counts its own sessions.
 
 ## State directory
 
-`~/.local/share/workflow-audit` (or `$XDG_DATA_HOME/workflow-audit`, or
-`$WORKFLOW_AUDIT_DIR`). It sits outside `~/.claude` on purpose: Claude Code
+`~/.local/share/workflow-audit` (or `$XDG_DATA_HOME/workflow-audit`) on macOS
+and Linux, `%LOCALAPPDATA%\workflow-audit` on Windows, or `$WORKFLOW_AUDIT_DIR`
+anywhere. It sits outside `~/.claude` on purpose: Claude Code
 asks before any write there, and nobody can answer in a headless session.
 
 | File | Holds |
@@ -184,9 +191,10 @@ The plugin that ships this skill also carries a mod: at the start of an
 interactive session, when the last audit is older than `intervalDays` (7 by
 default) or there has never been one, a one-line band above the prompt offers
 **Run audit** (which calls `launch`) and **Snooze 7 days**. It shows at most once
-a day across sessions; when the report is ready it links to it and copies the
-command that resumes the audit session (**Copy resume**). It never adds anything
-to the model's context.
+a day across sessions. When the report is ready, **open report** opens it in the
+browser, **Copy resume** copies the command that resumes the audit session, and
+**X** closes the band until the next report. It never adds anything to the
+model's context.
 
 ## Verification
 

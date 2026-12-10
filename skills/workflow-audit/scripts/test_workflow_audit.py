@@ -8,6 +8,8 @@ too, so nothing reads or writes the developer's real ~/.claude. Run:
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -622,6 +624,12 @@ class TestDedicatedSession(unittest.TestCase):
         # the audit itself ran: the watermark moved
         self.assertTrue(os.path.exists(os.path.join(self.state_dir, "state.json")))
 
+    def test_supervise_opens_the_report_as_a_file_uri(self):
+        with mock.patch.object(wa.webbrowser, "open") as opener:
+            self.main("_supervise", "--session-id", "sid-3", "--claude-bin", self.fake)
+        report = self.launch_file()["report"]
+        opener.assert_called_once_with(wa.Path(report).resolve().as_uri())
+
     def test_supervise_records_failure(self):
         os.environ["FAKE_EXIT"] = "3"
         self.supervise()
@@ -656,6 +664,108 @@ class TestDedicatedSession(unittest.TestCase):
         code, out = self.main("launch", "--json", "--claude-bin", "/nonexistent/claude")
         self.assertEqual(code, 1)
         self.assertFalse(json.loads(out)["launched"])
+
+
+# --------------------------------------------------------------------------- #
+# Windows, Linux and macOS
+# --------------------------------------------------------------------------- #
+class TestPlatforms(unittest.TestCase):
+    def test_default_state_dir(self):
+        cases = [
+            ({}, False, os.path.join(HOME, ".local", "share", "workflow-audit")),
+            ({"XDG_DATA_HOME": "/x"}, False, os.path.join("/x", "workflow-audit")),
+            ({"LOCALAPPDATA": r"C:\Users\u\AppData\Local"}, True,
+             os.path.join(r"C:\Users\u\AppData\Local", "workflow-audit")),
+            ({"WORKFLOW_AUDIT_DIR": "/custom", "LOCALAPPDATA": "/l"}, True, "/custom"),
+        ]
+        for env, windows, want in cases:
+            with self.subTest(env=env, windows=windows):
+                self.assertEqual(wa.default_state_dir(env, HOME, windows=windows), want)
+
+    def test_resume_command(self):
+        self.assertEqual(wa.resume_command("/s/my dir", "abc", windows=False),
+                         "cd '/s/my dir' && claude --resume abc")
+        self.assertEqual(wa.resume_command(r"C:\s\my dir", "abc", windows=True),
+                         'cd "C:\\s\\my dir"; claude --resume abc')
+
+    def test_windows_paths(self):
+        home = r"C:\Users\u"
+        self.assertEqual(wa.tilde(r"C:\Users\u\proj", home), r"~\proj")
+        self.assertEqual(wa.tilde(r"C:\Users\uv\proj", home), r"C:\Users\uv\proj")
+        self.assertEqual(wa.launch_root(r"C:\Users\u\repo\.claude\worktrees\T-1", home),
+                         r"~\repo\.claude\worktrees\*")
+        self.assertEqual(
+            wa.hook_block_key(r"PreToolUse:Write hook error: C:\Users\u\a.md is outside the docs dir"),
+            "<path> is outside the docs dir")
+        self.assertEqual(wa.hook_label(r"powershell -File C:\Users\u\.claude\hooks\guard.ps1", home),
+                         r"~\.claude\hooks\guard.ps1")
+
+    def test_detach(self):
+        self.assertEqual(wa.detach_kwargs(windows=False), {"start_new_session": True})
+        # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: no console pops up for claude
+        self.assertEqual(wa.detach_kwargs(windows=True), {"creationflags": 0x00000200 | 0x08000000})
+
+    def test_text_output_survives_a_windows_pipe(self):
+        # A piped stdout on Windows encodes as cp1252; a profile path can hold
+        # letters cp1252 lacks.
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = os.path.join(tmp, "Paweł", "workflow-audit")
+            os.makedirs(state_dir)
+            report = os.path.join(state_dir, "reports", "r.html")
+            with open(os.path.join(state_dir, "state.json"), "w", encoding="utf-8") as fh:
+                json.dump({"last_run": {"at": "2026-06-30T12:00:00Z", "report": report}}, fh)
+            env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+            proc = subprocess.run([sys.executable, wa.__file__, "--state-dir", state_dir, "status"],
+                                  capture_output=True, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertIn(report, proc.stdout.decode("utf-8"))
+
+    def test_alive_never_signals_on_windows(self):
+        # On Windows os.kill(pid, 0) terminates the process instead of probing it.
+        with mock.patch.object(wa, "_windows_alive", return_value=True) as probe, \
+                mock.patch.object(wa.os, "kill", side_effect=AssertionError("os.kill on Windows")):
+            self.assertTrue(wa._alive(123, windows=True))
+        probe.assert_called_once_with(123)
+        self.assertTrue(wa._alive(os.getpid(), windows=False))
+
+
+class TestOpen(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = os.path.join(self.tmp.name, "state")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def main(self, *args):
+        buf = io.StringIO()
+        with redirect_stdout(buf), mock.patch.object(wa.webbrowser, "open", return_value=True) as opener:
+            code = wa.main(["--state-dir", self.state_dir, *args])
+        return code, buf.getvalue(), opener
+
+    def test_opens_the_last_report_in_the_browser(self):
+        report = os.path.join(self.state_dir, "reports", "r.html")
+        os.makedirs(os.path.dirname(report))
+        open(report, "w").close()
+        with open(os.path.join(self.state_dir, "state.json"), "w") as fh:
+            json.dump({"last_run": {"report": report}}, fh)
+        code, out, opener = self.main("open", "--json")
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["opened"])
+        opener.assert_called_once_with(wa.Path(report).resolve().as_uri())
+
+    def test_opens_a_given_path(self):
+        log = os.path.join(self.tmp.name, "run.log")
+        open(log, "w").close()
+        code, _, opener = self.main("open", log, "--json")
+        self.assertEqual(code, 0)
+        opener.assert_called_once_with(wa.Path(log).resolve().as_uri())
+
+    def test_nothing_to_open(self):
+        code, out, opener = self.main("open", "--json")
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)["opened"])
+        opener.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

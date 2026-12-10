@@ -10,19 +10,43 @@ const band = atom({ plugin: 'workflow-audit', key: 'band' } as const, null as Ba
 const DAY = 86_400_000
 const SNOOZE_DAYS = 7
 const POLL_MS = 30_000
+const GRAY = '#b8b8b8'
 
 // The timer that follows a running dedicated session; a reload stops it and
 // the next session start picks the session up again.
 let poll: { cancel: () => void } | null = null
+
+async function isWindows($: Engine): Promise<boolean> {
+  return (await $.session.info()).platform === 'windows'
+}
 
 // Same default as workflow_audit.py: outside ~/.claude, which Claude Code
 // protects from unattended writes.
 async function stateDir($: Engine): Promise<string> {
   const custom = await $.env.get('WORKFLOW_AUDIT_DIR')
   if (custom) return custom
+  if (await isWindows($)) {
+    const local = await $.env.get('LOCALAPPDATA')
+    return `${local || `${await $.env.get('USERPROFILE')}\\AppData\\Local`}\\workflow-audit`
+  }
   const xdg = await $.env.get('XDG_DATA_HOME')
   const home = await $.env.get('HOME')
   return `${xdg || `${home}/.local/share`}/workflow-audit`
+}
+
+// Windows installs Python as the py launcher or as python; python3 elsewhere.
+async function runScript($: Engine, args: string[]) {
+  const pythons = (await isWindows($)) ? [['py', '-3'], ['python']] : [['python3']]
+  const argv = [`${$.plugin.root}/scripts/workflow_audit.py`, '--state-dir', await stateDir($), ...args]
+  let failure: unknown
+  for (const python of pythons) {
+    try {
+      return await $.process.run([...python, ...argv], { timeoutMs: 30_000 })
+    } catch (error) {
+      failure = error // this interpreter is not installed: try the next one
+    }
+  }
+  throw failure
 }
 
 async function readJson<T>($: Engine, path: string): Promise<T | null> {
@@ -75,12 +99,8 @@ async function step($: Engine, intervalDays: number): Promise<void> {
 }
 
 async function runAudit($: Engine, intervalDays: number): Promise<void> {
-  const dir = await stateDir($)
-  const script = `${$.plugin.root}/scripts/workflow_audit.py`
   try {
-    const { stdout, stderr } = await $.process.run(['python3', script, '--state-dir', dir, 'launch', '--json'], {
-      timeoutMs: 30_000,
-    })
+    const { stdout, stderr } = await runScript($, ['launch', '--json'])
     const out = JSON.parse(stdout || '{}') as { launched?: boolean; reason?: string; resume?: string }
     if (!out.launched) {
       $.ui.toast(`Workflow audit not started: ${out.reason ?? stderr.trim()}`)
@@ -92,6 +112,17 @@ async function runAudit($: Engine, intervalDays: number): Promise<void> {
     follow($, intervalDays)
   } catch (error) {
     $.ui.toast(`Workflow audit could not start: ${String(error)}`)
+  }
+}
+
+// The script opens it with the system's browser, the same on every platform.
+async function openFile($: Engine, path: string): Promise<void> {
+  try {
+    const { stdout, stderr } = await runScript($, ['open', path, '--json'])
+    const out = JSON.parse(stdout || '{}') as { opened?: boolean; reason?: string }
+    if (!out.opened) $.ui.toast(`Workflow audit: could not open ${path}: ${out.reason ?? stderr.trim()}`)
+  } catch (error) {
+    $.ui.toast(`Workflow audit: could not open ${path}: ${String(error)}`)
   }
 }
 
@@ -126,22 +157,28 @@ export const register: Register = (on, options) => {
     if (e.props.hasSurvey || current === null) {
       return next(e)
     }
-    const { Box, Button, Link, Text } = $.ui.resolve(e)
-    // One line in every state: a flat row, its text cut rather than wrapped.
+    const { Box, Button, Text } = $.ui.resolve(e)
+    // One line in every state: a flat row, its light gray text cut rather than wrapped.
+    const label = (text: string) => (
+      <Text color={GRAY} wrap="truncate-end">
+        {text}
+      </Text>
+    )
     const copyResume = (resume: string) => (
       <Button key="copy" label="Copy resume" onPress={press => copyCommand($, resume, press.surface)} />
     )
-    const closeButton = (sessionId: string) => (
-      <Button key="close" label="Close" onPress={() => close($, sessionId)} />
+    const openButton = (name: string, path: string) => (
+      <Button key="open" label={name} onPress={() => openFile($, path)} />
     )
+    const closeButton = (sessionId: string) => <Button key="close" label="X" onPress={() => close($, sessionId)} />
 
     if (current.kind === 'due') {
       const since = current.days === null ? 'never run' : `last run ${current.days} days ago`
       return (
         <Box>
-          <Text dimColor wrap="truncate-end">Workflow audit: {since} </Text>
+          {label(`Workflow audit: ${since} `)}
           <Button key="run" label="Run audit" onPress={() => runAudit($, intervalDays)} />
-          <Text> </Text>
+          {label(' ')}
           <Button key="snooze" label={`Snooze ${SNOOZE_DAYS} days`} onPress={() => snooze($)} />
         </Box>
       )
@@ -149,7 +186,7 @@ export const register: Register = (on, options) => {
     if (current.kind === 'running') {
       return (
         <Box>
-          <Text dimColor wrap="truncate-end">Workflow audit running in a dedicated session </Text>
+          {label('Workflow audit running in a dedicated session ')}
           {copyResume(current.resume)}
         </Box>
       )
@@ -157,20 +194,20 @@ export const register: Register = (on, options) => {
     if (current.kind === 'ready') {
       return (
         <Box>
-          <Text wrap="truncate-end">Workflow audit ready: </Text>
-          <Link href={`file://${current.report}`} label="open report" />
-          <Text> </Text>
+          {label('Workflow audit ready ')}
+          {openButton('open report', current.report)}
+          {label(' ')}
           {copyResume(current.resume)}
-          <Text> </Text>
+          {label(' ')}
           {closeButton(current.sessionId)}
         </Box>
       )
     }
     return (
       <Box>
-        <Text color="yellow" wrap="truncate-end">Workflow audit failed: </Text>
-        <Link href={`file://${current.log}`} label="open log" />
-        <Text> </Text>
+        {label('Workflow audit failed ')}
+        {openButton('open log', current.log)}
+        {label(' ')}
         {closeButton(current.sessionId)}
       </Box>
     )
