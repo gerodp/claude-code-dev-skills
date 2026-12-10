@@ -193,8 +193,8 @@ default) or there has never been one, a one-line band above the prompt offers
 **Run audit** (which calls `launch`) and **Snooze 7 days**. It shows at most once
 a day across sessions. When the report is ready, **open report** opens it in the
 browser, **Copy resume** copies the command that resumes the audit session, and
-**X** closes the band until the next report; **?** explains all this in a
-toast. It never adds anything to the model's context.
+**X** closes the band until the next report; **?** explains all this in three
+dim lines in the transcript, which the model never sees. It never adds anything to the model's context.
 
 ## Verification
 

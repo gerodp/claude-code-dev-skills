@@ -217,20 +217,28 @@ test('every state has a [?] button', async ($, on) => {
   })
 })
 
-test('[?] explains the band in a toast that stays a while', async ($, on) => {
+test('[?] explains the band in full in the transcript, not in a toast', async ($, on) => {
   world(on, {})
-  const toasts: Array<{ text: string; timeoutMs?: number }> = []
+  const logs: string[] = []
+  const toasts: string[] = []
+  on('ui.log', (_, e) => {
+    logs.push(e.text)
+    return { value: undefined }
+  })
   on('ui.toast', (_, e) => {
-    toasts.push({ text: e.text, timeoutMs: e.timeoutMs })
+    toasts.push(e.text)
     return { value: undefined }
   })
   await start($)
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
   await ui.press({ key: 'help' })
-  expect(toasts).toHaveLength(1)
-  expect(toasts[0]?.text).toMatch(/transcripts/)
-  expect(toasts[0]?.text).toMatch(/at least 7 days old/)
-  expect(toasts[0]?.timeoutMs).toBe(30_000)
+  expect(toasts).toEqual([])
+  expect(logs).toHaveLength(3)
+  const text = logs.join('\n')
+  expect(text).toMatch(/transcripts/)
+  expect(text).toMatch(/HTML report to \/home\/u\/\.local\/share\/workflow-audit/)
+  expect(text).toMatch(/at least 7 days old/)
+  expect(logs.every(line => line.length < 400)).toBe(true)
   await ui.unmount()
 })
 

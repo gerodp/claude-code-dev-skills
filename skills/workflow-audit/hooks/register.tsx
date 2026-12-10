@@ -131,16 +131,18 @@ async function copyCommand($: Engine, text: string, surface: RenderSurface): Pro
   $.ui.toast(copied.isCopied ? 'Copied: paste it in a terminal to join the audit session' : text)
 }
 
+// A toast box holds three short lines; the transcript holds the whole text,
+// drawn as a dim notice the model never sees.
 async function help($: Engine, intervalDays: number): Promise<void> {
-  $.ui.toast(
-    'Workflow audit reads your local Claude Code transcripts since the last audit and reports what is ' +
-      'new, worse, better or resolved: blocked commands, repeated setup, sleep-polling, slow hooks, long ' +
-      'sessions, cost. Run audit starts it in a separate claude -p session, which writes an HTML report to ' +
-      `${await stateDir($)}; Copy resume copies the command that rejoins that session. This band shows once ` +
-      `a day when the last audit is at least ${intervalDays} days old. Snooze hides it for ${SNOOZE_DAYS} ` +
-      'days; X closes a finished report.',
-    { timeoutMs: 30_000 },
-  )
+  const lines = [
+    'Workflow audit: reads your local Claude Code transcripts since the last audit and reports what is new, ' +
+      'worse, better or resolved: blocked commands, repeated setup, sleep-polling, slow hooks, long sessions, cost.',
+    `Run audit starts it in a separate claude -p session, which writes an HTML report to ${await stateDir($)}. ` +
+      'open report opens it in the browser; Copy resume copies the command that rejoins that session.',
+    `This band shows once a day when the last audit is at least ${intervalDays} days old (Days between audits, ` +
+      `in /config). Snooze hides it for ${SNOOZE_DAYS} days; X closes a finished report.`,
+  ]
+  for (const line of lines) $.ui.log(line)
 }
 
 async function snooze($: Engine): Promise<void> {
