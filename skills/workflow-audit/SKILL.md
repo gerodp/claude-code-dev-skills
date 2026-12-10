@@ -112,6 +112,12 @@ only what the finding points to, a handful of files at most:
 Name the evidence for every cause: the file and line, the setting key, or the
 figure from the facts. If you could not confirm a cause, say so.
 
+Check every change you are about to propose against the person's standing rules:
+their CLAUDE.md files and their memory (the `MEMORY.md` index under
+`~/.claude/projects/<project>/memory/` and the files it points to). Never propose
+what they have ruled out (a scheduled job when they keep automation inside the
+agent's own flow, say); adapt the change to fit the rule, and cite the rule.
+
 ### 4. Write the report
 
 One self-contained HTML file (inline CSS, no external resources, readable in
