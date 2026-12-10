@@ -187,14 +187,22 @@ asks before any write there, and nobody can answer in a headless session.
 
 ## The reminder band
 
-The plugin that ships this skill also carries a mod: at the start of an
-interactive session, when the last audit is older than `intervalDays` (7 by
-default) or there has never been one, a one-line band above the prompt offers
-**Run audit** (which calls `launch`) and **Snooze 7 days**. It shows at most once
-a day across sessions. When the report is ready, **open report** opens it in the
-browser, **Copy resume** copies the command that resumes the audit session, and
-**X** closes the band until the next report; **?** explains all this in three
-dim lines in the transcript, which the model never sees. It never adds anything to the model's context.
+The plugin that ships this skill also carries a mod that draws a one-line band
+above the prompt, in one interactive session only each time:
+
+- **The reminder**, when the last audit is at least `intervalDays` old (7 by
+  default) or there has never been one: **Run audit** calls `launch`. The first
+  session to start claims it, and claiming it postpones the next reminder by 7
+  days, so an audit left unrun comes back a week later.
+- **The audit running**, only in the session that started it, which follows it
+  to the end.
+- **The outcome**, in that session, or in the first session to start after the
+  audit ends if it was closed: **open report** opens the report in the browser
+  (**open log** the log, when it failed), **Copy resume** copies the command
+  that resumes the audit session.
+
+**X** hides the band and **?** explains it in three dim lines in the
+transcript. The band never adds anything to the model's context.
 
 ## Verification
 

@@ -12,8 +12,8 @@ const SNOOZE_DAYS = 7
 const POLL_MS = 30_000
 const GRAY = '#b8b8b8'
 
-// The timer that follows a running dedicated session; a reload stops it and
-// the next session start picks the session up again.
+// The timer with which the session that ran the audit follows it. A reload
+// stops it; the first session to start after the audit ends then shows it.
 let poll: { cancel: () => void } | null = null
 
 async function isWindows($: Engine): Promise<boolean> {
@@ -57,27 +57,41 @@ async function readJson<T>($: Engine, path: string): Promise<T | null> {
   }
 }
 
-async function refresh($: Engine, intervalDays: number, isSessionStart: boolean): Promise<Band | null> {
+// Each band shows in one session only. A new session claims what it would show
+// with a conditional write to the store, and only the one whose write lands
+// draws it: claiming the reminder postpones the next one, claiming an outcome
+// marks it seen. A running audit shows only in the session that started it,
+// which follows it here past whoever claimed its outcome.
+type Mode = 'start' | 'follow'
+
+async function refresh($: Engine, intervalDays: number, mode: Mode): Promise<Band | null> {
   const dir = await stateDir($)
   const now = await $.clock.now()
-  let next = decide({
+  const seen = await $.store.get('acknowledged', { isVersioned: true })
+  const snoozed = await $.store.get('snoozedUntil', { isVersioned: true })
+  const found = decide({
     now,
     intervalDays,
     state: await readJson<AuditState>($, `${dir}/state.json`),
     launch: await readJson<Launch>($, `${dir}/launch.json`),
-    snoozedUntil: Number((await $.store.get('snoozedUntil')) ?? 0) || null,
-    acknowledged: ((await $.store.get('acknowledged')) as string | undefined) ?? null,
+    snoozedUntil: Number(snoozed.value ?? 0) || null,
+    acknowledged: mode === 'follow' ? null : ((seen.value as string | undefined) ?? null),
   })
-  if (next?.kind === 'due' && isSessionStart) {
-    // At most once a day across sessions: the first session of the day claims it.
-    const today = new Date(now).toISOString().slice(0, 10)
-    const held = await $.store.get('shownOn', { isVersioned: true })
-    const claimed =
-      held.value !== today && (await $.store.set('shownOn', today, { ifVersion: held.version })).isSet
-    if (!claimed) next = null
+  let next: Band | null = null
+  if (found?.kind === 'ready' || found?.kind === 'failed') {
+    if (mode === 'follow') {
+      await $.store.set('acknowledged', found.sessionId)
+      next = found
+    } else {
+      next = (await $.store.set('acknowledged', found.sessionId, { ifVersion: seen.version })).isSet ? found : null
+    }
+  } else if (found?.kind === 'due' && mode === 'start') {
+    const until = now + SNOOZE_DAYS * DAY
+    next = (await $.store.set('snoozedUntil', until, { ifVersion: snoozed.version })).isSet ? found : null
+  } else if (found?.kind === 'running' && mode === 'follow') {
+    next = found
   }
   await update($, band, () => next)
-  if (next?.kind === 'running') follow($, intervalDays)
   return next
 }
 
@@ -90,7 +104,7 @@ function follow($: Engine, intervalDays: number): void {
 }
 
 async function step($: Engine, intervalDays: number): Promise<void> {
-  const next = await refresh($, intervalDays, false)
+  const next = await refresh($, intervalDays, 'follow')
   if (next?.kind === 'running') return
   poll?.cancel()
   poll = null
@@ -139,19 +153,14 @@ async function help($: Engine, intervalDays: number): Promise<void> {
       'worse, better or resolved: blocked commands, repeated setup, sleep-polling, slow hooks, long sessions, cost.',
     `Run audit starts it in a separate claude -p session, which writes an HTML report to ${await stateDir($)}. ` +
       'open report opens it in the browser; Copy resume copies the command that rejoins that session.',
-    `This band shows once a day when the last audit is at least ${intervalDays} days old (Days between audits, ` +
-      `in /config). Snooze hides it for ${SNOOZE_DAYS} days; X closes a finished report.`,
+    `This band shows in one session only: when the last audit is at least ${intervalDays} days old (Days ` +
+      `between audits, in /config), again ${SNOOZE_DAYS} days later if it is not run, and when an audit ends. ` +
+      'X hides it.',
   ]
   for (const line of lines) $.ui.log(line)
 }
 
-async function snooze($: Engine): Promise<void> {
-  await $.store.set('snoozedUntil', (await $.clock.now()) + SNOOZE_DAYS * DAY)
-  await update($, band, () => null)
-}
-
-async function close($: Engine, sessionId: string): Promise<void> {
-  await $.store.set('acknowledged', sessionId)
+async function dismiss($: Engine): Promise<void> {
   await update($, band, () => null)
 }
 
@@ -162,7 +171,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    if (e.isInteractive) await refresh($, intervalDays, true)
+    if (e.isInteractive) await refresh($, intervalDays, 'start')
     return started
   })
 
@@ -184,7 +193,7 @@ export const register: Register = (on, options) => {
     const openButton = (name: string, path: string) => (
       <Button key="open" label={name} onPress={() => openFile($, path)} />
     )
-    const closeButton = (sessionId: string) => <Button key="close" label="X" onPress={() => close($, sessionId)} />
+    const closeButton = <Button key="close" label="X" onPress={() => dismiss($)} />
     const helpButton = <Button key="help" label="?" onPress={() => help($, intervalDays)} />
 
     if (current.kind === 'due') {
@@ -194,9 +203,9 @@ export const register: Register = (on, options) => {
           {label(`Workflow audit: ${since} `)}
           <Button key="run" label="Run audit" onPress={() => runAudit($, intervalDays)} />
           {label(' ')}
-          <Button key="snooze" label={`Snooze ${SNOOZE_DAYS} days`} onPress={() => snooze($)} />
-          {label(' ')}
           {helpButton}
+          {label(' ')}
+          {closeButton}
         </Box>
       )
     }
@@ -220,7 +229,7 @@ export const register: Register = (on, options) => {
           {label(' ')}
           {helpButton}
           {label(' ')}
-          {closeButton(current.sessionId)}
+          {closeButton}
         </Box>
       )
     }
@@ -231,7 +240,7 @@ export const register: Register = (on, options) => {
         {label(' ')}
         {helpButton}
         {label(' ')}
-        {closeButton(current.sessionId)}
+        {closeButton}
       </Box>
     )
   })
