@@ -110,11 +110,11 @@ only what the finding points to, a handful of files at most:
 | `option-picks-first` | the decisions the person keeps answering with "1" | A standing authorization in CLAUDE.md for that kind of decision, so the agent goes ahead with its recommendation |
 | `repeated-short-prompts` | `facts.prompts.top_short` | A slash command or skill, or a standing rule that makes the prompt unnecessary |
 | `sleep-polls` | what the sleeps wait on (`commands.sleep_waits_on`) | Match the change to that share: a watch command such as `gh pr checks --watch` covers only the sleeps that wait on CI; a dev server, an app or a UI check needs a readiness check or a background task with a monitor that wakes the agent |
-| `slow-hook:*` | the hook command in settings | Remove a leftover integration, or make the hook cheaper or asynchronous |
-| `disk-full` | the size of build and cache directories under the launch roots | A cleanup target, and an instruction to run it before builds |
+| `slow-hook:*` | the hook command in settings | Remove a leftover integration with every key it left (its hooks, `statusLine`, plugins), or make the hook cheaper or asynchronous |
+| `disk-full` | the size of build and cache directories under the launch roots, and whether worktrees still share build output as intended (a script that matches a worktree path stops sharing when the worktree layout changes) | Restore the sharing first; then a cleanup target, and an instruction to run it before builds |
 | `long-sessions`, `auto-compactions`, `heavy-baseline` | session spans; the size of CLAUDE.md files, memory and MCP tool lists | `/clear` between tasks, shorter always-loaded context, fewer MCP servers per project |
 | `tool-missing` | instructions that name a tool this setup does not have | Fix the instruction or install the tool |
-| `sensitive:*` | the commands behind `facts.sensitive` | A hook that blocks writes to that path, or an instruction to use a copy |
+| `sensitive:*` | the commands behind `facts.sensitive`; `writes` is an upper bound (the path and a write keyword anywhere in the command), so confirm each one: a variable that points elsewhere, a copy in a temporary directory or a guard that refuses the path is not a write | A hook that blocks writes to that path, checked against how the existing hooks read commands (quoted text, writes through a script or the app's own CLI), or an instruction to use a copy |
 | `api-errors` | network or sleep of the machine | Usually nothing to change; mention it only if it grows |
 
 Name the evidence for every cause: the file and line, the setting key, or the
@@ -125,12 +125,18 @@ their CLAUDE.md files and their memory (the `MEMORY.md` index under
 `~/.claude/projects/<project>/memory/` and the files it points to). Never propose
 what they have ruled out (a scheduled job when they keep automation inside the
 agent's own flow, say); adapt the change to fit the rule, and cite the rule.
+Personal working rules (when to push, merge or ask) go in the person's own
+files, `~/.claude/CLAUDE.md` or memory, never in a repository's tracked files
+unless they asked for that. Before proposing to run an existing script or
+target, read what it does: what it deletes, what it filters on, what it needs.
 
 ### 4. Write the report
 
 One self-contained HTML file (inline CSS, no external resources, readable in
 light and dark mode) at `report_path`, in the person's language (that of the
-conversation, or of their CLAUDE.md); identifiers stay as they are. Sections:
+conversation, or of their CLAUDE.md); identifiers stay as they are. Tables are
+static HTML, readable without scripts. Name each figure for what it is: the
+waits are medians and percentiles, never averages. Sections:
 
 1. **Header**: the window, the previous run, and a one-line verdict.
 2. **What changed**: new, worse, better and resolved findings, each with
@@ -144,8 +150,9 @@ conversation, or of their CLAUDE.md); identifiers stay as they are. Sections:
 5. **Unchanged and dismissed**: a short list, and how to dismiss a finding that
    is accepted as it is.
 6. **Method and limits**: cost is the API-equivalent list price, not a bill; the
-   window is incremental; headless sessions are counted apart; what you did not
-   verify.
+   window is incremental; headless sessions are counted apart; only Claude Code
+   transcripts are read, so other agents on the machine are out of scope; what
+   you did not verify.
 
 ### 5. Reply
 
