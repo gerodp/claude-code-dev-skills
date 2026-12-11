@@ -83,7 +83,10 @@ The output carries:
   prompt), `cost` (API-equivalent; by model family, subagents, headless),
   `subagents` by type, `tools` (calls and errors by tool and class), `blocks`
   (hook blocks by message, classifier denials by reason), `environment` (full
-  disk, API errors, missing tools), `commands` (top families, sleep polls,
+  disk: tool results that carry the error, not a file or a question that
+  quotes it; API errors, missing tools), `commands` (top families, counting
+  every command in a chain, so `git add … && git commit …` counts both; sleep
+  polls and `sleep_waits_on`, the commands that share a call with `sleep`;
   repeated setup), `context` (tokens before the first prompt, per turn,
   compactions), `hooks_latency_s`, `sensitive`, and `closed_sessions` (sessions
   idle for 12 h or more, by span and cost).
@@ -106,7 +109,7 @@ only what the finding points to, a handful of files at most:
 | `setup:*` | the launch roots' `Makefile`, `scripts/`, CLAUDE.md, and how worktrees are created | One setup script or target that new worktrees run once (a SessionStart or worktree hook) |
 | `option-picks-first` | the decisions the person keeps answering with "1" | A standing authorization in CLAUDE.md for that kind of decision, so the agent goes ahead with its recommendation |
 | `repeated-short-prompts` | `facts.prompts.top_short` | A slash command or skill, or a standing rule that makes the prompt unnecessary |
-| `sleep-polls` | the commands the agent waits on (`commands.top_families`) | Background tasks or a monitor that wakes the agent when the work ends, or a watch command such as `gh pr checks --watch` |
+| `sleep-polls` | what the sleeps wait on (`commands.sleep_waits_on`) | Match the change to that share: a watch command such as `gh pr checks --watch` covers only the sleeps that wait on CI; a dev server, an app or a UI check needs a readiness check or a background task with a monitor that wakes the agent |
 | `slow-hook:*` | the hook command in settings | Remove a leftover integration, or make the hook cheaper or asynchronous |
 | `disk-full` | the size of build and cache directories under the launch roots | A cleanup target, and an instruction to run it before builds |
 | `long-sessions`, `auto-compactions`, `heavy-baseline` | session spans; the size of CLAUDE.md files, memory and MCP tool lists | `/clear` between tasks, shorter always-loaded context, fewer MCP servers per project |

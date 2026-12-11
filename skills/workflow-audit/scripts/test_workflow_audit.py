@@ -140,20 +140,53 @@ class TestOptionPick(unittest.TestCase):
         self.assertIsNone(wa.option_pick("crea pr"))
 
 
-class TestBashFamily(unittest.TestCase):
+class TestCommandFamilies(unittest.TestCase):
     def test_families(self):
         cases = [
-            ("cd /x && make gates SET=commit", "make gates"),
-            ("FOO=1 git commit -m x", "git commit"),
-            ("gh pr create --fill", "gh pr create"),
-            ("npx vitest run", "npx vitest"),
-            ("ls -la", "ls"),
-            ("/usr/bin/grep -n x f", "grep"),
-            ('export PATH="/a:$PATH" && cargo test -q', "cargo test"),
+            ("cd /x && make gates SET=commit", ["make gates"]),
+            ("FOO=1 git commit -m x", ["git commit"]),
+            ("gh pr create --fill", ["gh pr create"]),
+            ("npx vitest run", ["npx vitest"]),
+            ("ls -la", ["ls"]),
+            ("/usr/bin/grep -n x f", ["grep"]),
+            ('export PATH="/a:$PATH" && cargo test -q', ["cargo test"]),
         ]
         for cmd, want in cases:
             with self.subTest(cmd=cmd):
-                self.assertEqual(wa.bash_family(cmd), want)
+                self.assertEqual(wa.command_families(cmd), want)
+
+    def test_every_command_in_a_chain(self):
+        cases = [
+            ("git add -A && git commit -m 'a; b && c'", ["git add", "git commit"]),
+            ('GIT_SSH_COMMAND="ssh -o ServerAliveInterval=30" git push origin x',
+             ["git push"]),
+            ("git -C /a/b commit -m x; git -c k=v push", ["git commit", "git push"]),
+            ("make lint 2>&1 | tail -5\ncargo test", ["make lint", "cargo test"]),
+            ("until curl -s localhost:1; do sleep 1; done", ["curl", "sleep"]),
+            ("git commit -m \"$(cat <<'EOF'\nfix: x\n\nbody; with && more\nEOF\n)\"",
+             ["git commit"]),
+            ("python3 - <<'EOF'\nimport x\nprint(1)\nEOF\nls -la", ["python3", "ls"]),
+            ("git add x && git add y", ["git add"]),
+            ('ls "unbalanced && git push', ["ls", "git push"]),
+        ]
+        for cmd, want in cases:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(wa.command_families(cmd), want)
+
+    def test_shell_helpers_are_not_commands_and_variables_resolve(self):
+        cases = [
+            ("for i in $(seq 1 30); do if curl -s x; then break; fi; echo .; sleep 1; done",
+             ["curl", "sleep"]),
+            ('[ -f x ] && printf ok', ["(empty)"]),
+            ("V=/opt/tools/verify.sh; $V shot", ["verify.sh"]),
+            ('V="$(readlink -f ~/s/verify-emailops)/verify.sh"; sleep 2; "$V" click',
+             ["sleep", "verify.sh"]),
+            ("V=$(readlink -f ~/s/v)/verify.sh; ${V} click", ["verify.sh"]),
+            ("$UNSET_TOOL run", ["$UNSET_TOOL"]),
+        ]
+        for cmd, want in cases:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(wa.command_families(cmd), want)
 
     def test_setup_families(self):
         self.assertEqual(wa.setup_families("npm ci && npm test"), {"npm ci"})
@@ -296,6 +329,60 @@ class TestScan(ScanCase):
         self.assertEqual(facts["commands"]["sleep_polls"], 1)
         self.assertEqual(facts["commands"]["setup"], {"npm ci": 1})
         self.assertEqual(facts["context"]["compactions_auto"], 1)
+
+    def test_disk_full_counts_the_error_not_a_mention(self):
+        t = NOW - timedelta(days=1)
+        write_jsonl(os.path.join(self.proj, "s1.jsonl"), [
+            user(t, "push it"),
+            assistant(t, "m1", tools=[
+                ("t1", "Read", {"file_path": HOME + "/notes/push.md"}),
+                ("t2", "Bash", {"command": "cargo build"}),
+                ("t3", "Bash", {"command": "npm ci"}),
+                ("t4", "Bash", {"command": "python3 gen.py"}),
+                ("t5", "AskUserQuestion", {"questions": []}),
+                ("t6", "Bash", {"command": "git push"}),
+            ]),
+            result(t, "t6", "fatal: sha1 file write error, errno=28 (No space left on device)"),
+            result(t, "t1", 'A hook that dies with "No space left on device" means '
+                   "the build volume is full.", is_error=False),
+            result(t, "t5", 'Push stopped with "No space left on device". Clean up?',
+                   is_error=False),
+            result(t, "t2", "error: failed to write x: No space left on device "
+                   "(os error 28)", is_error=False),
+            result(t, "t3", "npm ERR! ENOSPC: no space left on device, write"),
+            result(t, "t4", "OSError: [Errno 28] No space left on device: '/x'"),
+        ])
+        self.assertEqual(self.scan()["facts"]["environment"]["disk_full"], 4)
+
+    def test_commands_count_every_command_and_what_sleep_waits_on(self):
+        t = NOW - timedelta(days=1)
+        write_jsonl(os.path.join(self.proj, "s1.jsonl"), [
+            user(t, "ship"),
+            assistant(t, "m1", tools=[
+                ("t1", "Bash", {"command": "git add -A && git commit -m x"}),
+                ("t2", "Bash", {"command": "sleep 30 && gh pr checks 12"}),
+                ("t3", "Bash", {"command": "sleep 5; curl -s localhost:1420 | head -1"}),
+                ("t4", "Bash", {"command": "sleep 60"}),
+            ]),
+        ])
+        cmds = self.scan()["facts"]["commands"]
+        families = dict(cmds["top_families"])
+        self.assertEqual(families["git add"], 1)
+        self.assertEqual(families["git commit"], 1)
+        self.assertEqual(families["sleep"], 3)
+        self.assertEqual(cmds["sleep_polls"], 3)
+        self.assertEqual(dict(cmds["sleep_waits_on"]),
+                         {"gh pr checks": 1, "curl": 1, "(nothing else)": 1})
+
+    def test_shell_escape_output_is_not_a_prompt(self):
+        t = NOW - timedelta(days=1)
+        write_jsonl(os.path.join(self.proj, "s1.jsonl"), [
+            user(t, "fix it"),
+            user(t + timedelta(minutes=1), "<bash-input>git status</bash-input>"),
+            user(t + timedelta(minutes=1), "<bash-stdout>clean</bash-stdout>"
+                 "<bash-stderr></bash-stderr>"),
+        ])
+        self.assertEqual(self.scan()["facts"]["prompts"]["count"], 1)
 
     def test_user_reply_wait(self):
         write_jsonl(os.path.join(self.proj, "s1.jsonl"), self.busy_session())

@@ -58,6 +58,7 @@ META_PREFIXES = (
     "<command-name>", "<command-message>", "<command-args>", "<local-command",
     "<system-reminder>", "<task-notification>", "<user-prompt-submit-hook>",
     "Caveat:", "[Request interrupted", "This session is being continued",
+    "<bash-input>", "<bash-stdout>", "<bash-stderr>",
 )
 
 SPAN_BINS = [("<8h", timedelta(hours=8)), ("8h-2d", timedelta(days=2)),
@@ -74,12 +75,29 @@ SETUP_PATTERNS = [
 ]
 PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|~|/)[^\s'\"`:]*[\\/][^\s'\"`:]*")
 SLEEP_RE = re.compile(r"(?:^|[;&|(]\s*|\bdo\s+)sleep\s+\d")
+# The error itself ("cp: x: No space…", "[Errno 28] No space…", "ENOSPC: no
+# space…", "errno=28 (No space…"), not a file or a question that quotes the phrase.
+DISK_FULL_RE = re.compile(r"[:\](]\s*no space left on device", re.I)
+HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)",
+                        re.S)
+REDIRECT_RE = re.compile(r"\d*[<>]&-?\d*|&>>?")
+ASSIGN_RE = re.compile(r"(?:^|(?<=[\s;&|(]))([A-Za-z_]\w*)="
+                       r"((?:\"[^\"]*\"|'[^']*'|\$\([^)]*\)|[^\s;&|()\"'])+)")
+VAR_RE = re.compile(r"\$\{?([A-Za-z_]\w*)\}?")
+SHELL_OPS = ";&|()\n"
 SQL_WRITE_RE = re.compile(r"\b(?:INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|VACUUM)\b", re.I)
 SHELL_WRITE_RE = re.compile(r"(?:^|[;&|]\s*)(?:rm|mv|cp|truncate)\s|>\s*\S")
 TWO_WORD = {"git", "cargo", "npm", "npx", "pnpm", "yarn", "uv", "docker", "brew",
             "kubectl", "go", "pip", "pip3", "python3", "make"}
+# Not what a call is for: navigation, shell syntax and helpers (`echo`, `[`,
+# `seq`, `readlink`) that only glue the real commands together.
 SKIP_WORDS = {"cd", "export", "source", ".", "set", "unset", "pushd", "popd",
-              "true", ":", "env"}
+              "true", ":", "env", "for", "case", "select", "function", "done", "fi",
+              "esac", "}", "echo", "printf", "break", "continue", "[", "[[", "test",
+              "seq", "false", "exit", "return", "read", "wait", "readlink", "realpath",
+              "dirname", "basename", "date"}
+# Words that open a compound command: the command they run follows them.
+LEAD_WORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"}
 WRITE_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 
 
@@ -189,29 +207,56 @@ def option_pick(text):
     return m.group(1) if m else None
 
 
-def _tokens(segment):
+def _shell_tokens(cmd):
+    """Words and operators of a shell command; quoted text stays one word."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=SHELL_OPS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    lex.commenters = ""
     try:
-        return shlex.split(segment)
-    except ValueError:
-        return segment.split()
+        return list(lex)
+    except ValueError:  # unbalanced quotes: split on whitespace and operators
+        return re.findall(r"[;&|()\n]+|[^\s;&|()]+", cmd)
 
 
-def bash_family(cmd):
-    """A short, stable name for what a shell command mainly runs."""
-    for segment in re.split(r"&&|\|\||;|\||\n", cmd or ""):
-        toks = _tokens(segment.strip())
-        while toks and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]):
-            toks = toks[1:]
-        if not toks or toks[0] in SKIP_WORDS:
-            continue
-        tool = os.path.basename(toks[0])
-        args = [t for t in toks[1:] if not t.startswith("-") and "=" not in t]
-        if tool == "gh":
-            return " ".join(["gh"] + args[:2])
-        if tool in TWO_WORD and args:
-            return f"{tool} {args[0]}"
-        return tool
-    return "(empty)"
+def _family(toks, assigned):
+    while toks and (toks[0] in LEAD_WORDS or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0])):
+        toks = toks[1:]
+    if not toks or toks[0] in SKIP_WORDS:
+        return None
+    var = VAR_RE.fullmatch(toks[0])
+    tool = assigned.get(var.group(1)) if var else None
+    tool = tool or os.path.basename(toks[0])
+    rest = toks[1:]
+    if tool in ("git", "make"):  # `git -C dir commit`, `make -C dir target`
+        while rest and rest[0] in ("-C", "-c") and len(rest) > 1:
+            rest = rest[2:]
+    args = [t for t in rest if not t.startswith("-") and "=" not in t]
+    if tool == "gh":
+        return " ".join(["gh"] + args[:2])
+    if tool in TWO_WORD and args:
+        return f"{tool} {args[0]}"
+    return tool
+
+
+def command_families(cmd):
+    """Short, stable names of the commands a shell call runs, each once, in
+    order: `git add x && git commit` runs both. A pipeline counts by its
+    first stage; heredoc bodies and quoted text are not commands; `$V` is
+    named after what the same call assigned to V."""
+    text = REDIRECT_RE.sub(" ", HEREDOC_RE.sub("", cmd or ""))
+    assigned = {name: os.path.basename(value.strip("\"'"))
+                for name, value in ASSIGN_RE.findall(text)}
+    families, segment, piped = [], [], False
+    for tok in _shell_tokens(text) + [";"]:
+        if tok and all(ch in SHELL_OPS for ch in tok):
+            fam = None if piped else _family(segment, assigned)
+            if fam and fam not in families:
+                families.append(fam)
+            segment, piped = [], tok in ("|", "|&")
+        else:
+            segment.append(tok)
+    return families or ["(empty)"]
 
 
 def setup_families(cmd):
@@ -383,6 +428,7 @@ class _Scan:
         self.classifier = Counter()
         self.setup = Counter()
         self.bash = Counter()
+        self.sleep_waits_on = Counter()
         self.hook_runs = defaultdict(lambda: {"runs": 0, "ms": 0, "events": set()})
         self.subagents = defaultdict(lambda: {"runs": 0, "usd": 0.0})
         self.sens = defaultdict(lambda: {"commands": 0, "writes": 0})
@@ -521,9 +567,12 @@ class _Scan:
         if name == "Bash":
             cmd = inp.get("command") or ""
             self.c["bash"] += 1
-            self.bash[bash_family(cmd)] += 1
+            families = command_families(cmd)
+            self.bash.update(families)
             if SLEEP_RE.search(cmd):
                 self.c["sleep_polls"] += 1
+                self.sleep_waits_on.update(
+                    [f for f in families if f != "sleep"] or ["(nothing else)"])
             for fam in setup_families(cmd):
                 self.setup[fam] += 1
             self._sensitive(cmd, write=bool(SQL_WRITE_RE.search(cmd) or SHELL_WRITE_RE.search(cmd)))
@@ -548,7 +597,7 @@ class _Scan:
             if not (isinstance(block, dict) and block.get("type") == "tool_result"):
                 continue
             text = result_text(block)
-            if "No space left on device" in text:
+            if DISK_FULL_RE.search(text):
                 self.c["disk_full"] += 1
             if not block.get("is_error"):
                 continue
@@ -640,6 +689,7 @@ class _Scan:
                 "bash": self.c["bash"],
                 "top_families": [[f, n] for f, n in self.bash.most_common(15)],
                 "sleep_polls": self.c["sleep_polls"],
+                "sleep_waits_on": [[f, n] for f, n in self.sleep_waits_on.most_common(10)],
                 "setup": dict(self.setup.most_common()),
             },
             "context": {
