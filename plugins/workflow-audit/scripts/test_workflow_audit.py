@@ -179,7 +179,7 @@ class TestCommandFamilies(unittest.TestCase):
              ["curl", "sleep"]),
             ('[ -f x ] && printf ok', ["(empty)"]),
             ("V=/opt/tools/verify.sh; $V shot", ["verify.sh"]),
-            ('V="$(readlink -f ~/s/verify-emailops)/verify.sh"; sleep 2; "$V" click',
+            ('V="$(readlink -f ~/s/verify-app)/verify.sh"; sleep 2; "$V" click',
              ["sleep", "verify.sh"]),
             ("V=$(readlink -f ~/s/v)/verify.sh; ${V} click", ["verify.sh"]),
             ("$UNSET_TOOL run", ["$UNSET_TOOL"]),
