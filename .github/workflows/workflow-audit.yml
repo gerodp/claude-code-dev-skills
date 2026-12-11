@@ -1,0 +1,33 @@
+name: workflow-audit
+
+# The script's tests on every platform the skill supports. They fake `claude`,
+# so the runners need Python only. The band's tests (`claude plugin test
+# plugins/workflow-audit`) need the Claude Code CLI and run locally.
+on:
+  push:
+    paths:
+      - "plugins/workflow-audit/**"
+      - ".github/workflows/workflow-audit.yml"
+  pull_request:
+    paths:
+      - "plugins/workflow-audit/**"
+      - ".github/workflows/workflow-audit.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  script:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Script tests
+        run: python plugins/workflow-audit/scripts/test_workflow_audit.py

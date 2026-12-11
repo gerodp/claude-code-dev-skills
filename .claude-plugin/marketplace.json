@@ -1,0 +1,14 @@
+{
+  "name": "claude-code-dev-skills",
+  "owner": {
+    "name": "gerodp"
+  },
+  "description": "Claude Code skills and plugins for software development.",
+  "plugins": [
+    {
+      "name": "workflow-audit",
+      "source": "./plugins/workflow-audit",
+      "description": "Incremental audit of how you work with Claude Code, with a reminder band that runs it in a dedicated, resumable session."
+    }
+  ]
+}
