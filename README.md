@@ -85,7 +85,8 @@ Answer `y` to add the marketplace, then pick a scope (user is the usual one).
   dedicated session is an ordinary `claude -p` run on your account, so `claude`
   must be on the PATH that Claude Code sees.
 - Python 3.8 or later, standard library only: `python3` on macOS and Linux,
-  `py -3` or `python` on Windows (supported, not yet tried on a real machine).
+  `py -3` or `python` on Windows. CI runs the script's tests on Windows, macOS
+  and Linux; the band has been tried on macOS only.
 - Transcripts in `~/.claude/projects`; set `CLAUDE_PROJECTS_DIR` if yours live
   elsewhere.
 - A default browser for **open report** (on Linux, `xdg-open` and a desktop);
