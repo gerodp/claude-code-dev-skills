@@ -79,6 +79,18 @@ To install it as a plugin from GitHub instead, type at the Claude Code prompt:
 
 Answer `y` to add the marketplace, then pick a scope (user is the usual one).
 
+`workflow-audit` needs:
+
+- Claude Code with plugin hook modules (tested on 2.1.337), logged in: its
+  dedicated session is an ordinary `claude -p` run on your account, so `claude`
+  must be on the PATH that Claude Code sees.
+- Python 3.8 or later, standard library only: `python3` on macOS and Linux,
+  `py -3` or `python` on Windows (supported, not yet tried on a real machine).
+- Transcripts in `~/.claude/projects`; set `CLAUDE_PROJECTS_DIR` if yours live
+  elsewhere.
+- A default browser for **open report** (on Linux, `xdg-open` and a desktop);
+  without one the report stays in the state directory.
+
 ## Conventions
 
 - **Scripts are stdlib-only** where practical, so they run anywhere with no install
