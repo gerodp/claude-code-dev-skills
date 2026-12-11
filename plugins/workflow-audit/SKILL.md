@@ -64,9 +64,9 @@ missing: use `py -3`, or `python`, wherever these commands say `python3`.
 When the prompt says this is the **dedicated session** (started by `launch` or by
 the reminder band), the script has already run and its JSON output is in the
 prompt: start at step 2. That session is headless: it has no shell, can read
-anywhere with Read, Glob and Grep, writes only inside the state directory, and
-nobody can answer a question. Make the
-reasonable choice and say in the report which one you made.
+anywhere with Read, Glob and Grep, writes only inside the state directory,
+launches the reviewer of step 5 with the Agent tool, and nobody can answer a
+question. Make the reasonable choice and say in the report which one you made.
 
 ### 2. Read what changed
 
@@ -152,9 +152,25 @@ waits are medians and percentiles, never averages. Sections:
 6. **Method and limits**: cost is the API-equivalent list price, not a bill; the
    window is incremental; headless sessions are counted apart; only Claude Code
    transcripts are read, so other agents on the machine are out of scope; what
-   you did not verify.
+   the reviewer contested and what you did with each (step 5); what you did
+   not verify.
 
-### 5. Reply
+### 5. Have the report challenged
+
+Before replying, launch the `workflow-audit:report-reviewer` agent (Agent tool)
+on the draft. Give it the report path and the run file,
+`<state_dir>/runs/<run_id>.json`; a dry run writes no run file, so paste the
+facts into its prompt instead. It starts from a clean context and tries to
+refute every figure, cause and proposed change.
+
+For each claim it contests, correct the claim, narrow it to what the evidence
+shows, or remove it. Keep a claim as it was only when you can show evidence the
+reviewer missed, and cite that evidence in the report. One round: do not send
+the report back. Record what was contested in **Method and limits**. If the
+agent cannot be launched, apply its brief yourself (`agents/report-reviewer.md`,
+next to this file) and say there that the review was not independent.
+
+### 6. Reply
 
 Lead with the verdict, then the actions (one line each), then the report's path.
 In the dedicated session, end with the command that resumes it (`resume` in
@@ -174,7 +190,8 @@ python3 "$S" reset                # forget the watermark and the ledger (keeps r
 
 `launch` runs the audit, then a headless session (`claude -p --session-id <id>
 --permission-mode acceptEdits --allowedTools Read Glob Grep`) in the state
-directory, which writes the report there; when it ends, `launch.json` records
+directory, which writes the report there and has the reviewer agent challenge
+it; when it ends, `launch.json` records
 how, and the report opens in the browser. Resume that session with the
 `resume` command `launch.json` records (`cd <state dir> && claude --resume
 <id>`). The audit never counts its own sessions.

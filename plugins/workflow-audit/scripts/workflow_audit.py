@@ -1031,7 +1031,8 @@ def dedicated_prompt(out):
         f"Read {skill_md} and follow it from step 2: the script has already run, and "
         "its JSON output is below. Do not run the script again and do not invoke the "
         "skill through the Skill tool. This session has no shell: use Read, Glob and "
-        "Grep, and write only the report.\n"
+        "Grep, write only the report, and have it challenged by the "
+        "workflow-audit:report-reviewer agent (Agent tool) as step 5 says.\n"
         f"REPORT_PATH: {out['report_path']}\n\n"
         + json.dumps(out, indent=1, sort_keys=True, default=str))
 

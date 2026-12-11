@@ -18,7 +18,7 @@ front and loads the full instructions only when the task calls for it.
 
 | Plugin | What it does |
 |---|---|
-| [`workflow-audit`](plugins/workflow-audit/) | Audit how you work with Claude Code, incrementally: each run reads only what happened since the last one and reports which findings are new, worse, better or resolved (blocked commands, repeated setup, sleep-polling, numbered answers that are always "1", slow hooks, long sessions, cost). Its skill runs the audit; a reminder band runs it in a dedicated, resumable `claude -p` session. Stdlib-only. |
+| [`workflow-audit`](plugins/workflow-audit/) | Audit how you work with Claude Code, incrementally: each run reads only what happened since the last one and reports which findings are new, worse, better or resolved (blocked commands, repeated setup, sleep-polling, numbered answers that are always "1", slow hooks, long sessions, cost). Its skill runs the audit, a reviewer agent tries to refute the report before it is final, and a reminder band runs it all in a dedicated, resumable `claude -p` session. Stdlib-only. |
 
 ## Layout
 
