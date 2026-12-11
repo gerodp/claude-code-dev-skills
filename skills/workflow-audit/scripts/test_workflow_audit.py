@@ -576,6 +576,10 @@ class TestDedicatedSession(unittest.TestCase):
         with open(self.fake, "w") as fh:
             fh.write(FAKE_CLAUDE)
         os.chmod(self.fake, 0o755)
+        if os.name == "nt":  # Windows runs no shebang file: a .cmd hands it to Python
+            script, self.fake = self.fake, self.fake + ".cmd"
+            with open(self.fake, "w") as fh:
+                fh.write(f'@"{sys.executable}" "{script}" %*\n')
         self.env = mock.patch.dict(os.environ, {"CLAUDECODE": "1", "FAKE_EXIT": "0",
                                                 "FAKE_DELAY": "0"})
         self.env.start()
@@ -659,6 +663,11 @@ class TestDedicatedSession(unittest.TestCase):
         while time.time() < deadline and self.launch_file().get("status") != "done":
             time.sleep(0.2)
         self.assertEqual(self.launch_file()["status"], "done")
+        if os.name == "nt":  # Windows deletes no file a live process holds open
+            pid = self.launch_file()["pid"]
+            while time.time() < deadline and wa._alive(pid):
+                time.sleep(0.2)
+            self.assertFalse(wa._alive(pid))
 
     def test_launch_without_claude_on_path(self):
         code, out = self.main("launch", "--json", "--claude-bin", "/nonexistent/claude")
@@ -726,7 +735,8 @@ class TestPlatforms(unittest.TestCase):
                 mock.patch.object(wa.os, "kill", side_effect=AssertionError("os.kill on Windows")):
             self.assertTrue(wa._alive(123, windows=True))
         probe.assert_called_once_with(123)
-        self.assertTrue(wa._alive(os.getpid(), windows=False))
+        if os.name != "nt":  # there os.kill(pid, 0) would end this very process
+            self.assertTrue(wa._alive(os.getpid(), windows=False))
 
 
 class TestOpen(unittest.TestCase):
