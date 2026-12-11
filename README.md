@@ -1,8 +1,8 @@
 # claude-code-dev-skills
 
-A collection of [Claude Code](https://claude.com/claude-code) **Agent Skills** for
-software development — self-contained tools Claude can discover and drive from the
-terminal.
+A collection of [Claude Code](https://claude.com/claude-code) **Agent Skills** and
+**plugins** for software development — self-contained tools Claude can discover and
+drive from the terminal.
 
 Each skill is a folder with a `SKILL.md` (frontmatter + agent-facing instructions)
 and, optionally, supporting `scripts/`. Claude reads a skill's short description up
@@ -13,7 +13,12 @@ front and loads the full instructions only when the task calls for it.
 | Skill | What it does |
 |---|---|
 | [`analyze-claude-sessions`](skills/analyze-claude-sessions/) | Analyze your Claude Code sessions for any time window — duration, token usage, API-equivalent cost, and an A–D cost-efficiency grade — from the local transcripts. Stdlib-only, 57 offline tests. |
-| [`workflow-audit`](skills/workflow-audit/) | Audit how you work with Claude Code, incrementally: each run reads only what happened since the last one and reports which findings are new, worse, better or resolved (blocked commands, repeated setup, sleep-polling, numbered answers that are always "1", slow hooks, long sessions, cost). Also a plugin: a reminder band runs it in a dedicated, resumable `claude -p` session. Stdlib-only. |
+
+## Plugins
+
+| Plugin | What it does |
+|---|---|
+| [`workflow-audit`](plugins/workflow-audit/) | Audit how you work with Claude Code, incrementally: each run reads only what happened since the last one and reports which findings are new, worse, better or resolved (blocked commands, repeated setup, sleep-polling, numbered answers that are always "1", slow hooks, long sessions, cost). Its skill runs the audit; a reminder band runs it in a dedicated, resumable `claude -p` session. Stdlib-only. |
 
 ## Layout
 
@@ -24,13 +29,18 @@ skills/
     └── scripts/            # optional helper scripts the skill drives
         ├── <skill>.py
         └── test_<skill>.py # offline tests next to the script
+plugins/
+└── <plugin-name>/
+    ├── .claude-plugin/plugin.json
+    ├── SKILL.md            # the plugin's skill
+    ├── scripts/
+    └── hooks/              # hooks or a mod, with its tests
 ```
 
-A skill folder can also be a **plugin**: a `.claude-plugin/plugin.json` with
-`"skills": ["./"]` makes the folder's own `SKILL.md` the plugin's skill, and a
-`hooks/` folder adds hooks or a mod. `workflow-audit` is one: its plugin carries a
-reminder band. The repository's `.claude-plugin/marketplace.json` lists such
-plugins.
+A plugin's `.claude-plugin/plugin.json` has `"skills": ["./"]`, which makes the
+folder's own `SKILL.md` the plugin's skill, and its `hooks/` folder adds hooks
+or a mod (`workflow-audit` carries a reminder band). The repository's
+`.claude-plugin/marketplace.json` lists the plugins.
 
 `SKILL.md` frontmatter is minimal:
 
@@ -69,8 +79,8 @@ ln -s "$PWD/skills/my-skill" ~/.claude/skills/my-skill
 
 Then in Claude Code, `/skills` lists it and the model invokes it on demand.
 
-A skill that is also a plugin (`workflow-audit`) loads as a plugin from
-`~/.claude/skills/<name>` too (`<name>@skills-dir`), so the installer is enough.
+The installer links the plugins in `plugins/` too: Claude Code loads one from
+`~/.claude/skills/<name>` as a plugin (`<name>@skills-dir`), so it is enough.
 To install it as a plugin from GitHub instead, type at the Claude Code prompt:
 
 ```

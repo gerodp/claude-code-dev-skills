@@ -2,6 +2,8 @@
 #
 # install-local.sh — symlink each skill in this repo into your personal Claude
 # Code skills directory (~/.claude/skills), so edits here are live immediately.
+# Plugins under plugins/ that carry a SKILL.md are linked too: Claude Code loads
+# them from the skills directory as plugins (<name>@skills-dir).
 #
 # Usage:
 #   ./install-local.sh                 # install every skill (skips _template)
@@ -18,6 +20,7 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_SRC="$REPO_DIR/skills"
+PLUGINS_SRC="$REPO_DIR/plugins"
 SKILLS_DST="${CLAUDE_SKILLS_DIR:-$HOME/.claude/skills}"
 
 FORCE=0
@@ -31,7 +34,7 @@ for arg in "$@"; do
     --uninstall) UNINSTALL=1 ;;
     --list)      LIST=1 ;;
     -h|--help)
-      sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     -*)
       echo "unknown flag: $arg" >&2; exit 2 ;;
@@ -44,13 +47,23 @@ if [ ! -d "$SKILLS_SRC" ]; then
   exit 1
 fi
 
+# Where a name lives: skills/<name>, else plugins/<name>.
+src_of() {
+  if [ ! -d "$SKILLS_SRC/$1" ] && [ -d "$PLUGINS_SRC/$1" ]; then
+    echo "$PLUGINS_SRC/$1"
+  else
+    echo "$SKILLS_SRC/$1"
+  fi
+}
+
 # Collect the skill names to act on: explicit args, else every folder with a
 # SKILL.md, excluding templates (names starting with '_').
 declare -a SKILLS=()
 if [ "${#NAMES[@]}" -gt 0 ]; then
   SKILLS=("${NAMES[@]}")
 else
-  for dir in "$SKILLS_SRC"/*/; do
+  for dir in "$SKILLS_SRC"/*/ "$PLUGINS_SRC"/*/; do
+    [ -d "$dir" ] || continue  # no plugins/: the pattern stays unexpanded
     name="$(basename "$dir")"
     case "$name" in _*) continue ;; esac
     [ -f "$dir/SKILL.md" ] && SKILLS+=("$name")
@@ -65,7 +78,7 @@ fi
 installed=0 skipped=0 removed=0 warned=0
 
 for name in "${SKILLS[@]}"; do
-  src="$SKILLS_SRC/$name"
+  src="$(src_of "$name")"
   dst="$SKILLS_DST/$name"
 
   if [ ! -d "$src" ] || [ ! -f "$src/SKILL.md" ]; then

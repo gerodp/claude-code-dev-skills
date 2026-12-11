@@ -14,4 +14,4 @@ venv/
 .vscode/
 
 # Plugin types the Claude Code engine writes when it loads a mod from a folder
-skills/*/.claude-plugin/types/
+plugins/*/.claude-plugin/types/
